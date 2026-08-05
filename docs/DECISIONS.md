@@ -196,6 +196,26 @@ company while shipping a sensible default.
   evolution if backpressure becomes real. Single-item send is a conscious
   simplification.
 
+### D-015 — HTTP timeout ladder, and 8 timeouts removes the in-memory queue
+- **Decision.** Each delivery POST has a **per-attempt timeout**: **5s on the
+  first attempt, 10s on the second, then leveled at 10s** for all later attempts.
+  A timeout counts as a **delivery failure** and feeds the same skip ladder
+  (D-005). A running count of **8 timeouts** for an area trips the **removal
+  path**: the **in-memory queue is dropped**, its **events remain durable in the
+  DB**, and redelivery continues from the DB via the cold `next_try_at` path — so
+  nothing is lost.
+- **Why (timeout values).** These are POSTs; the acknowledgement should be quick,
+  and in the common case it lands in **milliseconds**. The 5s→10s headroom exists
+  only for the occasional slow receiver — anything beyond that just **holds up the
+  worker**, since the queue mutex (D-004/D-012) is held for the duration of the
+  in-flight call. The timeout is therefore the concrete **ceiling on how long a
+  single slow receiver can occupy its own queue** (≤10s per attempt).
+- **Why (8-timeout removal).** A sustained timeout is the strongest "nothing is
+  listening" signal — worse than a fast `4xx`, which at least proves something
+  answered. After 8 of them, continuing to hot-spin an apparently-dead endpoint
+  only grows the backlog, so we pull the queue out of memory (the seam in P-002)
+  and let the durable DB copy drive cold, jittered redelivery until it recovers.
+
 ---
 
 ## Known Pitfalls & Gaps (consciously accepted)
@@ -227,8 +247,10 @@ large enough issue to justify the complexity right now.
 - **Position.** Not pre-optimizing — it's an unlikely scenario, events are small
   (bytes to a few KB), and the backlog would have to reach **hundreds of
   thousands to millions** of objects to matter.
-- **Extensible mitigation (documented, not built).** Add a **`delivered` flag**
-  in the DB; if a queue exceeds a size threshold **and** its deliver flag is off,
+- **Removal path (partially wired via D-015).** The **8-timeout cap (D-015)**
+  already triggers in-memory queue removal for apparently-dead endpoints; the
+  general **size-threshold** version remains a seam: add a **`delivered` flag** in
+  the DB; if a queue exceeds a size threshold **and** its deliver flag is off,
   **remove the in-memory queue** (events stay safe in the DB); add a
   **backlog-drain function** that redelivers those DB objects separately with
   **jitter + backoffs**; once cleared, **re-enable** the queue. Idempotency is

@@ -106,10 +106,11 @@ and delivers.
 │  (D) DELIVER  (per head item)                                             │
 │        read event type; check vs customer's acceptedEventTypes (cache)    │
 │          ├─ NOT accepted ─► DEQUEUE silently ─► read next (fairness)      │
-│          └─ accepted ─► POST to each ENABLED area URL (fan-out)           │
+│          └─ accepted ─► POST each ENABLED area URL (timeout 5s→10s→10s)    │
 │                 ├─ 2xx ─► DEQUEUE ─► release MUTEX                        │
 │                 ├─ 4xx ─► RETRYABLE (not-stood-up / misconfig, any side)  │
-│                 └─ 5xx ─► non-transient: STOP + DEAD-LETTER (kept in DB)  │
+│                 ├─ 5xx ─► non-transient: STOP + DEAD-LETTER (kept in DB)  │
+│                 └─ TIMEOUT ─► failure; 8 total ─► REMOVE queue (DB safe)  │
 │              on retry ─► re-arm in-mem SKIP counter (10→50→100→1000)      │
 │                        worker PEEKS, decrements, MOVES ON — never sleeps  │
 │                        skips burn over the loop = free backoff + jitter   │
@@ -239,6 +240,12 @@ The brief doesn't enumerate event types, so this build fixes five examples:
 - **Success.** Any HTTP `2xx` dequeues the item and releases the queue mutex.
   (Note: "delivered" is inferred from the positive return — see `DECISIONS.md`,
   P-004.)
+- **Timeout.** Each POST times out at **5s (attempt 1), then 10s (leveling off)** —
+  enough headroom for a slow receiver without letting one hold up its worker (the
+  queue mutex is held only for the in-flight call, so the timeout is the ceiling
+  on per-endpoint occupancy). A timeout is a failure; **8 timeouts** for an area
+  **removes its in-memory queue** — events stay durable in the DB and redeliver
+  via the cold path, so nothing is lost (`DECISIONS.md`, D-015).
 - **Response-code policy.** `4xx` is **retried** — a not-yet-stood-up or
   misconfigured receiver is common and clears on its own. `5xx` is treated as
   **non-transient**: we stop and **dead-letter** the item (kept durably in the
