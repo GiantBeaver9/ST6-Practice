@@ -98,6 +98,13 @@ add an endpoint URL for an event type, and publish a test event.
 (cd customer-service && go test ./...)
 ```
 
+End-to-end (spins up both services + a local receiver on the in-memory store and
+drives register → publish → deliver → idempotency → failure → auto-disable):
+
+```bash
+./scripts/smoketest/run.sh
+```
+
 ## Layout
 
 ```
