@@ -216,6 +216,22 @@ company while shipping a sensible default.
   only grows the backlog, so we pull the queue out of memory (the seam in P-002)
   and let the durable DB copy drive cold, jittered redelivery until it recovers.
 
+### D-016 — Two failure counters (timeout cap of 8 vs mixed-failure cold at ~10)
+- **Decision.** Removal/cold transition is driven by **two independent counters**,
+  deliberately **not unified**: a **timeout counter** trips at **8**, while the
+  **general (mixed soft-failure) counter** rides to **~10** before going cold
+  (D-005, D-015).
+- **Tradeoff.** Two thresholds is slightly more per-area state and bookkeeping
+  than a single counter. Accepted for the asymmetry it buys.
+- **Why.** A **timeout means nothing answered at all**; a **`4xx` means something
+  answered** and may self-correct (a deploy, a config change, an endpoint coming
+  online). Collapsing them to one number would either pull live-but-erroring
+  endpoints too aggressively or let truly-dead ones hot-spin too long. Distinct
+  thresholds encode "dead answers sooner than erroring."
+- **Left open to the company.** Could later unify into a single **weighted**
+  counter (e.g. a timeout counts as ~1.25 failures) if the two-counter bookkeeping
+  proves not worth the fidelity.
+
 ---
 
 ## Known Pitfalls & Gaps (consciously accepted)
