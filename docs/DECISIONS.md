@@ -69,11 +69,13 @@ company while shipping a sensible default.
   - **Cold phase (DB-backed, rare).** After ~10 hot failures the item is already
     hours of accumulated backoff deep, and continuing to hot-spin only grows the
     backlog. At that point we write a single **`next_try_at`** (e.g. +2h), take
-    the area out of the hot loop, set `deliver=false`, and surface the OFF flag in
-    the dashboard. When `next_try_at` fires we send **one probe**: success
-    **resets the whole ladder** and the area returns to live; failure re-arms
-    another cold interval. Recovery is therefore **automatic** (no human step
-    required) while still allowing manual re-enable from the dashboard.
+    the area out of the hot loop, raise the area's **`failure`** flag (a system
+    auto-disable, distinct from a customer `deliver=false` pause — D-006), and
+    surface it in the dashboard. When `next_try_at` fires we send **one probe** (a
+    re-attempt of the pending head): success **clears the `failure` flag**, resets
+    the whole ladder, and the area returns to live; failure re-arms another 2h
+    interval. Recovery is therefore **automatic** (no human step required), only
+    ever touches `failure`-disabled areas, and never overrides a customer pause.
 - **Response-code policy.** `4xx` is **retried** — a not-yet-stood-up or
   misconfigured receiver is common and resolves on its own (e.g. a `404` before
   the endpoint is deployed, or a payload the receiver isn't accepting yet). `5xx`
@@ -90,12 +92,19 @@ company while shipping a sensible default.
   carries a `next_try_at` only for the rare chronically-failing case rather than a
   timestamp per attempt.
 
-### D-006 — `deliver` boolean: pause without loss
-- **Decision.** The event/endpoint object carries a **`deliver` boolean**.
-  Updating it flows object → DB → cache. Effect: **stop delivering, keep
-  enqueuing.**
-- **Why.** A non-destructive pause lets a customer (or the auto-disable path)
-  halt delivery while the service retains everything for later.
+### D-006 — Two off-switches: `deliver` (customer pause) and `failure` (system auto-off)
+- **Decision.** Delivery is gated by **two independent booleans**, both flowing
+  object → DB → cache, both with the same effect — **stop delivering, keep
+  enqueuing** (non-destructive, no loss):
+  - **`deliver`** — the **customer's** pause/resume switch. Off until the customer
+    turns it back on; the self-heal path never touches it.
+  - **`failure`** — a **system** auto-off, raised after the failure threshold
+    (8 timeouts / ~10 mixed — D-015/D-016). The self-heal probe (D-005) is the
+    only thing that clears it, on a successful recovery.
+- **Why.** Splitting the two prevents self-heal from silently re-enabling an
+  endpoint a customer deliberately paused, and gives the dashboard **double
+  traceability** — "off because *you* paused it" vs "off because it's *failing*" —
+  on top of the per-attempt failure traces we already keep.
 
 ### D-007 — Idempotency and ordering use two distinct keys
 - **Decision.** Two separate fields, because they solve two different problems:
@@ -321,7 +330,8 @@ perfectly good outcome** while quietly breaking the basics is not.
   (P-001 scope correction).
 - **Noisy-neighbor fairness** — **In.** D-012.
 - **Auto-backoff + self-heal recovery, no drops** — **In.** D-005 (skip-count hot
-  phase + cold `next_try_at` probe that auto-resets on recovery).
+  phase + cold `next_try_at` probe that auto-resets on recovery), gated by the
+  system `failure` flag vs the customer `deliver` pause (D-006).
 - **Replay after a chosen point** — **Consciously deferred.** The seam is built:
   the DB is the event log, the **per-stream sequence (D-007)** is the replay
   cursor, and the client idempotency key makes replay duplicate-safe — so it's

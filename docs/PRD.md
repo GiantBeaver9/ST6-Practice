@@ -114,12 +114,12 @@ and delivers.
 │              on retry ─► re-arm in-mem SKIP counter (10→50→100→1000)      │
 │                        worker PEEKS, decrements, MOVES ON — never sleeps  │
 │                        skips burn over the loop = free backoff + jitter   │
-│              ~10 fails ─► COLD: write next_try_at (+2h), deliver=false    │
+│              ~10 fails ─► COLD: write next_try_at (+2h), raise FAILURE    │
 │                        keep events (NO loss), surface OFF in dashboard    │
 │                        next_try_at fires ─► one probe ─► success = RESET  │
 │        ▼                                                                  │
 │  (E) END OF PASS                                                          │
-│        • persist any deliver=false / cold next_try_at transitions         │
+│        • persist any FAILURE / cold next_try_at transitions               │
 │        • config PUSHED from Service 1 → reread only if queue has work      │
 │        • jump to start  ── while(true) ──┐                                │
 └──────────────────────────────────────────┼───────────────────────────────┘
@@ -166,10 +166,11 @@ Five stages, run as a continuous `while(true)` loop:
    worker peeks, decrements, and moves on — it **never sleeps on backoff**, and
    the skips burning down over the loop supply backoff and jitter for free.
    After ~10 failures the item enters a **cold phase**: a `next_try_at` (+2h) is
-   written, the area is auto-disabled, and when it fires a single probe either
-   **resets the ladder** (auto-recovery) or re-arms the cold interval. Nothing
-   is dropped at any stage.
-5. **End of pass** — persist any `deliver=false` / `next_try_at` transitions.
+   written, the area is auto-disabled (its `failure` flag is raised, distinct
+   from a customer `deliver` pause), and when it fires a single probe either
+   **resets the ladder** and clears `failure` (auto-recovery) or re-arms the cold
+   interval. Nothing is dropped at any stage.
+5. **End of pass** — persist any `failure` / `next_try_at` transitions.
    Config changes are **pushed** from Service 1 and reread only by queues that
    have work, so the constant event/attempt write stream never triggers a
    cache refresh.
@@ -260,13 +261,17 @@ The brief doesn't enumerate event types, so this build fixes five examples:
 - **Escalation (cold phase).** After ~10 failures the item is already hours of
   accumulated backoff deep and hot-spinning only grows the backlog. At that point
   a single **`next_try_at`** (e.g. +2h) is written, the area is **auto-disabled**
-  (`deliver=false`), and the OFF flag is **surfaced in the dashboard**. Events
-  are **kept in place** — no loss.
-- **Recovery (self-heal).** When `next_try_at` fires, one probe is sent: success
-  **resets the ladder** and the area returns to live automatically (no human
-  step); failure re-arms another cold interval. A customer may also re-enable
-  early from the dashboard; on re-enable the backlog is **staggered**, not
-  blasted.
+  by raising its **`failure`** flag (distinct from a customer `deliver=false`
+  pause — D-006), surfaced in the dashboard. Events are **kept in place** — no
+  loss.
+- **Recovery (self-heal).** When `next_try_at` fires, one probe is sent — a
+  re-attempt of the pending head, not a synthetic ping. Success **clears the
+  `failure` flag**, resets the ladder, and resumes draining (**staggered**, not
+  blasted); failure re-arms another 2h interval. The probe only ever recovers a
+  **`failure`**-disabled area; an endpoint a customer paused (`deliver=false`)
+  stays off until the customer re-enables. There is **no hard give-up** — the 2h
+  probe repeats until the endpoint recovers or the customer removes it, so events
+  are never dropped in the meantime.
 - **Per-endpoint tuning (extensibility).** The skip ladder and cold interval are
   per-area tunable; the escalation shape stays service-controlled.
 
@@ -275,8 +280,9 @@ The brief doesn't enumerate event types, so this build fixes five examples:
 A usable web UI, behind login, that lets customers:
 - Register / edit endpoints (per-area URLs) and their accepted event types
   (takes effect near-real-time via the pushed config reread).
-- Toggle `deliver` on/off per **area** (including re-enabling after an
-  auto-disable).
+- Toggle `deliver` on/off per **area** (the customer pause). A **`failure`**
+  auto-disable is shown separately as an OFF-because-failing indicator; it clears
+  itself on self-heal, and the customer can also re-enable early.
 - Browse an event's **delivery history**.
 - Drill into a **failed delivery**: its attempts, the response it got, and why
   it's still outstanding (read from the DB event log).
@@ -290,7 +296,7 @@ UI polish is explicitly deprioritized; functionality is what matters.
 | Per-queue ordering (arrival order) | **In** — FIFO enqueue + one worker per queue |
 | One slow endpoint doesn't delay others | **In** — a slow endpoint ties up only its own worker |
 | Noisy-neighbor fairness | **In** — no customer ever gets more than one worker |
-| Auto-backoff + self-healing recovery, no drops | **In** — skip-count hot phase + cold `next_try_at` probe that auto-resets on recovery, no drops |
+| Auto-backoff + self-healing recovery, no drops | **In** — skip-count hot phase → cold `next_try_at` probe that auto-clears the `failure` flag on recovery; customer pauses untouched; no drops |
 | Replay after a chosen point | **Deferred (seam built)** — DB event log + per-stream sequence (cursor) + client idempotency key make it a later DB-wiring add-on |
 | Load-test demonstrations | **Out of scope** — external test harness |
 
