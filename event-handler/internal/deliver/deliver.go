@@ -80,9 +80,9 @@ type Dispatcher struct {
 	workers  int
 
 	// injectable seams (kept fast/deterministic in tests)
-	sleep    sleepFunc
-	idle     time.Duration
-	now      func() time.Time
+	sleep sleepFunc
+	idle  time.Duration
+	now   func() time.Time
 }
 
 // Option customises a Dispatcher at construction (chiefly for tests).
@@ -116,7 +116,11 @@ func New(
 	opts ...Option,
 ) *Dispatcher {
 	if httpc == nil {
-		httpc = &http.Client{}
+		// Never follow redirects: a 3xx is a failed delivery (only 2xx is
+		// success), so return it as-is rather than chasing it elsewhere.
+		httpc = &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	if backoff == nil {
 		backoff = defaultBackoff

@@ -42,7 +42,16 @@ register(){ # $1=id  $2=path
 for i in $(seq 0 $((N_NORMAL-1))); do register "$(printf 'cust-%03d' "$i")" "/ok"; done
 if [ "$MODE" = "slow-neighbor" ]; then register "$NOISY_ID" "/slow?ms=1500"; else register "$NOISY_ID" "/ok"; fi
 
-echo "waiting for event-handler to pull config..."; sleep 2.5
+# confirm all N+1 customers landed in the customer-service before we publish...
+want=$((N_NORMAL+1))
+for i in $(seq 1 20); do
+  got=$(curl -s http://localhost:8080/api/config | grep -oE '"id":"[^"]*"' | wc -l)
+  [ "$got" -ge "$want" ] && break; sleep 0.2
+done
+echo "customer-service reports $got/$want customers configured"
+# ...then let the event-handler pull that config (refresh 1s) before publishing,
+# so nothing is dropped by late (delivery-time) filtering.
+echo "waiting for event-handler to pull config..."; sleep 3
 
 echo "running loadgen (mode=$MODE, noisy=$NOISY_COUNT, normal=$NORMAL_COUNT each)..."
 ( cd "$ROOT/loadgen" && go run . \

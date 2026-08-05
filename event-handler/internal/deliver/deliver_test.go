@@ -424,6 +424,60 @@ func Test_Edge_Fairness_HungCustomerDoesNotBlockHealthyCustomer(t *testing.T) {
 	}
 }
 
+// Test_Edge_RedirectNotFollowedTreatedAsFailure pins that a 3xx response is a
+// failed delivery (only 2xx is success) and the delivery client does NOT follow
+// the redirect to another host: a misconfigured endpoint must back off, not be
+// chased elsewhere. Uses the engine's default client (nil) to prove the default
+// is safe.
+func Test_Edge_RedirectNotFollowedTreatedAsFailure(t *testing.T) {
+	var followed int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&followed, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/elsewhere", http.StatusFound) // 302
+	}))
+	defer srv.Close()
+
+	st := store.NewMemory()
+	snap := snapshotWith(config.EndpointConfig{
+		EventType: "order.created", Subscribed: true, URL: srv.URL, Deliver: true,
+	}, "acme")
+	dis := &recordingDisabler{snap: snap}
+	router := queue.NewRouter()
+
+	ev := newEvent("evt-redir", "acme", "order.created")
+	_, _ = st.InsertEvent(context.Background(), ev)
+	router.Enqueue("acme", ev)
+
+	// nil client -> engine default, which must not follow redirects.
+	d := New(router, st, snap, dis, nil, fastBackoff, 1, WithIdleInterval(time.Millisecond))
+	_, stop := runInBackground(d)
+	defer stop()
+
+	if !waitFor(t, 2*time.Second, func() bool { return statusOf(t, st, "evt-redir") == model.StatusSuspended }) {
+		t.Fatalf("3xx endpoint should exhaust retries and suspend, got %q", statusOf(t, st, "evt-redir"))
+	}
+	if n := atomic.LoadInt32(&followed); n != 0 {
+		t.Errorf("redirect was followed to another host %d time(s); must not follow", n)
+	}
+	atts, _ := st.ListAttempts(context.Background(), "evt-redir")
+	if len(atts) != 5 {
+		t.Fatalf("want 5 failed attempts, got %d", len(atts))
+	}
+	for _, a := range atts {
+		if a.Success || a.StatusCode != http.StatusFound {
+			t.Errorf("want failed 302 attempt, got success=%v code=%d", a.Success, a.StatusCode)
+		}
+	}
+	if dis.count() == 0 {
+		t.Errorf("expected auto-disable after exhausting retries on a 3xx endpoint")
+	}
+}
+
 // readAll reads a request body fully and returns it as a string.
 func readAll(r *http.Request) (string, error) {
 	if r.Body == nil {

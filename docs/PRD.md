@@ -211,10 +211,13 @@ The brief doesn't enumerate event types, so this build fixes five examples:
   at delivery time (via the cache read), enabling **near-real-time** changes to
   a customer's subscription — a change takes effect on the **next cache read**,
   with no multi-minute propagation and no code changes (`DECISIONS.md`, D-009).
-- **Success.** An HTTP `200` dequeues the item and releases the queue mutex.
+- **Success.** Only a **2xx** dequeues the item and releases the queue mutex.
   (Note: "delivered" is inferred from the positive return — see `DECISIONS.md`,
   P-004.)
-- **Failure.** Bounded **exponential backoff, max 5 attempts:**
+- **Failure.** **Any non-2xx** — including a **3xx redirect** — is a failed
+  delivery: a redirect means the endpoint isn't set up right, so we **do not
+  follow it** (it could point anywhere) and instead back off. Bounded
+  **exponential backoff, max 5 attempts:**
   `3s → 10s → 30s → 1m → 2m`. Each failure **increments an attempt counter in
   the DB**, enabling trend analysis and full traceability.
 - **After 5 failures.** The queue is **kept in place** (no event loss), the

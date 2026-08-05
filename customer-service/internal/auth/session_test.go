@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -39,6 +40,31 @@ func TestHashPassword_CheckPassword_AcceptsRightPassword(t *testing.T) {
 	}
 	if !CheckPassword(hash, "correct horse battery staple") {
 		t.Fatalf("CheckPassword() = false, want true for the hashed password")
+	}
+}
+
+// TestIssueThenCustomer_RoundTripsManyIDs is a regression test for the cookie
+// encoding. The HMAC signature is 32 raw bytes that can contain the '.'
+// delimiter byte (0x2E); an earlier encoding put id and raw sig in one blob and
+// split on the last '.', which silently mis-parsed ~12% of ids (any id whose
+// signature contained a 0x2E). Sweeping a large range of ids ensures many hit
+// that condition, so every issued cookie must round-trip.
+func TestIssueThenCustomer_RoundTripsManyIDs(t *testing.T) {
+	s := NewSessions([]byte("test-secret"))
+	for i := 0; i < 500; i++ {
+		id := fmt.Sprintf("cust-%03d", i)
+		rec := httptest.NewRecorder()
+		s.Issue(rec, id)
+
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		for _, c := range rec.Result().Cookies() {
+			req.AddCookie(c)
+		}
+
+		got, ok := s.Customer(req)
+		if !ok || got != id {
+			t.Fatalf("id %q: Customer() = (%q, %v), want (%q, true)", id, got, ok, id)
+		}
 	}
 }
 

@@ -61,11 +61,16 @@ func (s *Sessions) sign(customerID string) []byte {
 	return mac.Sum(nil)
 }
 
-// encode builds the cookie value: base64url(customerID + "." + sig).
+// encode builds the cookie value as two base64url fields joined by ".":
+// base64url(customerID) + "." + base64url(sig). The signature is 32 raw
+// SHA256 bytes that can themselves contain '.' (0x2E), so the id and sig MUST
+// be encoded separately — base64url's alphabet has no '.', which makes the
+// delimiter unambiguous. (Encoding the raw bytes together and splitting on
+// '.' silently mis-parses ~12% of ids, whenever a sig byte equals 0x2E.)
 func (s *Sessions) encode(customerID string) string {
 	sig := s.sign(customerID)
-	raw := customerID + "." + string(sig)
-	return base64.URLEncoding.EncodeToString([]byte(raw))
+	return base64.RawURLEncoding.EncodeToString([]byte(customerID)) + "." +
+		base64.RawURLEncoding.EncodeToString(sig)
 }
 
 // Issue sets the signed wds_session cookie identifying customerID
@@ -89,22 +94,22 @@ func (s *Sessions) Customer(r *http.Request) (customerID string, ok bool) {
 		return "", false
 	}
 
-	raw, err := base64.URLEncoding.DecodeString(c.Value)
+	// Split the two base64url fields on the "." delimiter. base64url never
+	// emits '.', so exactly one split point is unambiguous.
+	idB64, sigB64, found := strings.Cut(c.Value, ".")
+	if !found {
+		return "", false
+	}
+	idBytes, err := base64.RawURLEncoding.DecodeString(idB64)
+	if err != nil {
+		return "", false
+	}
+	gotSig, err := base64.RawURLEncoding.DecodeString(sigB64)
 	if err != nil {
 		return "", false
 	}
 
-	// The signature is a raw 32-byte SHA256 sum, so split on the last "."
-	// that leaves exactly that many bytes after it; customer IDs themselves
-	// are not expected to contain ".", but this keeps decoding unambiguous
-	// even if one does.
-	idx := strings.LastIndexByte(string(raw), '.')
-	if idx < 0 {
-		return "", false
-	}
-	id := string(raw[:idx])
-	gotSig := raw[idx+1:]
-
+	id := string(idBytes)
 	wantSig := s.sign(id)
 	if len(gotSig) != len(wantSig) || subtle.ConstantTimeCompare(gotSig, wantSig) != 1 {
 		return "", false

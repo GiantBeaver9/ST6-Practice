@@ -72,7 +72,14 @@ func main() {
 	go refreshLoop(ctx, cfg, refreshEvery)
 
 	// --- delivery engine ---
-	disp := deliver.New(router, st, snap, cfg, &http.Client{Timeout: 10 * time.Second}, backoff, workers)
+	// Do NOT follow redirects: a 3xx from a receiver means the endpoint isn't
+	// set up right, so it must count as a failed delivery (only 2xx is success)
+	// and trigger backoff — not be chased to some other host.
+	deliverClient := &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	disp := deliver.New(router, st, snap, cfg, deliverClient, backoff, workers)
 	go disp.Run(ctx)
 	log.Printf("delivery engine running: %d workers, backoff %v", workers, backoff)
 
