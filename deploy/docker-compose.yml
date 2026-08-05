@@ -1,20 +1,37 @@
 # Webhook Delivery Service — full local stack.
 #   docker compose -f deploy/docker-compose.yml up --build
 #
-# One Postgres instance hosting TWO independent databases; each service connects
-# to its own DB with its own pgxpool (isolated pools — see docs/DECISIONS.md).
+# Each area owns a SEPARATE Postgres instance, handled independently — mirrors
+# the Railway topology (two Postgres services, not one shared instance). Pools
+# are isolated by construction: the delivery firehose and the UI never share a
+# database, let alone a connection pool.
 services:
-  postgres:
+  pg-customers:
     image: postgres:16
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: postgres
+      POSTGRES_DB: webhook_customers
     volumes:
-      - ./init-dbs.sh:/docker-entrypoint-initdb.d/init-dbs.sh:ro
-      - pgdata:/var/lib/postgresql/data
+      - pgdata-customers:/var/lib/postgresql/data
     ports:
       - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  pg-events:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: webhook_events
+    volumes:
+      - pgdata-events:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 3s
@@ -28,14 +45,14 @@ services:
     environment:
       CS_ADDR: ":8080"
       STORE: postgres
-      DATABASE_URL: "postgres://postgres:postgres@postgres:5432/webhook_customers?sslmode=disable"
+      DATABASE_URL: "postgres://postgres:postgres@pg-customers:5432/webhook_customers?sslmode=disable"
       EVENT_HANDLER_URL: "http://event-handler:8090"
       SESSION_SECRET: "dev-secret-change-me"
       ALLOW_SELF_REGISTER: "true"
     ports:
       - "8080:8080"
     depends_on:
-      postgres:
+      pg-customers:
         condition: service_healthy
 
   event-handler:
@@ -45,7 +62,7 @@ services:
     environment:
       EH_ADDR: ":8090"
       STORE: postgres
-      DATABASE_URL: "postgres://postgres:postgres@postgres:5432/webhook_events?sslmode=disable"
+      DATABASE_URL: "postgres://postgres:postgres@pg-events:5432/webhook_events?sslmode=disable"
       CUSTOMER_SERVICE_URL: "http://customer-service:8080"
       EH_WORKERS: "5"
       EH_BACKOFF: "3s,10s,30s,1m,2m"
@@ -53,7 +70,7 @@ services:
     ports:
       - "8090:8090"
     depends_on:
-      postgres:
+      pg-events:
         condition: service_healthy
 
   # Test target for load / noisy-neighbor runs. Seed customer endpoints to point
@@ -69,4 +86,5 @@ services:
       - "9099:9099"
 
 volumes:
-  pgdata:
+  pgdata-customers:
+  pgdata-events:

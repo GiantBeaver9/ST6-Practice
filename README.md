@@ -48,9 +48,10 @@ slots.
 docker compose -f deploy/docker-compose.yml up --build
 ```
 
-Brings up Postgres (with both databases created automatically), the
-customer-service on **http://localhost:8080**, and the event-handler on
-**http://localhost:8090**.
+Brings up **two independent Postgres instances** (one per area — mirrors the
+Railway topology), the customer-service on **http://localhost:8080**, the
+event-handler on **http://localhost:8090**, and a mock receiver on
+**http://localhost:9099** for load testing.
 
 ### Option B — no database, in-memory store (quick demo / tests)
 

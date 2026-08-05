@@ -48,10 +48,9 @@ Concurrency-safe (delivery hits it from many workers at once).
 
 `customer-service/cmd/seed`, reusing `internal/store`. Flags:
 
-- `-database-url` (webhook_customers DSN; falls back to `DATABASE_URL`)
-- `-admin-url` + `-create-databases` — connect to an admin DSN and
-  `CREATE DATABASE webhook_customers` / `webhook_events` if missing (Railway
-  one-instance case). No-op-safe if they already exist.
+- `-database-url` (customer-service DSN; falls back to `DATABASE_URL`). Seeds
+  only the customer-service's own database — each area owns its DB
+  independently, so the seeder never touches the event-handler's DB.
 - `-store` (`postgres`|`memory`, default postgres for seeding a real DB)
 - `-receiver-base` (e.g. `https://mock.up.railway.app` or `http://localhost:9099`)
 - `-customers N` — number of **normal** customers (`cust-000`…`cust-(N-1)`)
@@ -102,10 +101,11 @@ first to last receipt (drain time). Report a table and a verdict:
 
 ## 4. Railway topology (see docs/DEPLOY.md)
 
-Default: **one Postgres instance, two databases** (`webhook_customers`,
-`webhook_events`). Each service dials its own database with its own pool, so pool
-isolation holds (one busy service's pool draining never touches the other's
-slots). Alternative: two Postgres services, each service pointed at its own —
-supported by simply setting each `DATABASE_URL`; skip `-create-databases`.
-All services listen on `$PORT`. Services reach each other over Railway private
-networking (`*.railway.internal`); loadgen and the browser hit public domains.
+**Each area owns a separate Postgres instance**, managed independently — the
+customer-service points at its Postgres, the event-handler points at its own,
+and you can hook up more. Nothing creates or manages another area's database;
+each service migrates its own schema on boot against whatever database its
+`DATABASE_URL` names. Pool isolation is total: the areas don't even share an
+instance. All services listen on `$PORT`; they reach each other over Railway
+private networking (`*.railway.internal`), while loadgen and the browser hit
+public domains.
