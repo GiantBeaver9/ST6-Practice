@@ -76,9 +76,9 @@ and delivers.
 │   │ (system of   │   (API SQL conn is NEVER   │  = fast read copy of DB│   │
 │   │  record)     │    the point of failure)   │                        │   │
 │   └──────┬───────┘                             └───────────┬────────────┘   │
-│          │  on every DB write → refresh cache             │  exposes       │
-│          │  (requests PAUSE during refresh, then resume)  │  endpoint      │
-│          │  ↳ collision = slight latency spike (BY DESIGN)│                │
+│          │  on CONFIG change → push to loop (not per write)│  exposes       │
+│          │  active queue rereads; empty queue skips reread │  endpoint      │
+│          │  ↳ collision = slight latency spike (BY DESIGN) │                │
 └──────────┼────────────────────────────────────────────────┼───────────────┘
            │ system of record for events + attempts          │ cache reads
            ▼                                                 ▼
@@ -88,7 +88,7 @@ and delivers.
 │    incoming event {order.created | order.fulfilled | order.shipped |      │
 │                    order.delivered | payment.failed}                      │
 │        ├─► write durable COPY to DB                                       │
-│        └─► attach IDEMPOTENCY KEY  (= DB primary key, 1:1 map → no resend)│
+│        └─► client IDEMPOTENCY KEY (dedup) + per-stream SEQUENCE (ordering)│
 │        ▼                                                                  │
 │  (B) ROUTE by customerID  (customer = business using us, not end user)    │
 │        ▼                                                                  │
@@ -106,18 +106,20 @@ and delivers.
 │  (D) DELIVER  (per head item)                                             │
 │        read event type; check vs customer's acceptedEventTypes (cache)    │
 │          ├─ NOT accepted ─► DEQUEUE silently ─► read next (fairness)      │
-│          └─ accepted ─► POST to endpoint URL (from object)                │
-│                 ├─ SUCCESS (200) ─► DEQUEUE ─► remove MUTEX               │
-│                 └─ FAILURE ─► exp backoff ×5: 3s→10s→30s→1m→2m            │
-│                        each failure → increment attempts in DB (trends)   │
-│                        5th failure ─► keep queue (NO loss)               │
-│                                    ─► set deliver=false (auto-disable)   │
-│                                    ─► log state to DB                    │
-│                                    ─► surface OFF flag in dashboard      │
+│          └─ accepted ─► POST to each ENABLED area URL (fan-out)           │
+│                 ├─ 2xx ─► DEQUEUE ─► release MUTEX                        │
+│                 ├─ 4xx ─► RETRYABLE (not-stood-up / misconfig, any side)  │
+│                 └─ 5xx ─► non-transient: STOP + DEAD-LETTER (kept in DB)  │
+│              on retry ─► re-arm in-mem SKIP counter (10→50→100→1000)      │
+│                        worker PEEKS, decrements, MOVES ON — never sleeps  │
+│                        skips burn over the loop = free backoff + jitter   │
+│              ~10 fails ─► COLD: write next_try_at (+2h), deliver=false    │
+│                        keep events (NO loss), surface OFF in dashboard    │
+│                        next_try_at fires ─► one probe ─► success = RESET  │
 │        ▼                                                                  │
 │  (E) END OF PASS                                                          │
-│        • update API by customerID → deliver=false for timed-out endpoints │
-│        • CACHE READ from Service 1 (refresh accepted-events / flags)      │
+│        • persist any deliver=false / cold next_try_at transitions         │
+│        • config PUSHED from Service 1 → reread only if queue has work      │
 │        • jump to start  ── while(true) ──┐                                │
 └──────────────────────────────────────────┼───────────────────────────────┘
                                            │
@@ -134,16 +136,20 @@ and delivers.
   pool that is reused, never opened/closed per request** — so the API's SQL
   connection is **never the point of failure**.
 - Exposes an **endpoint** consumed by the main program.
-- Serves reads from an **in-memory cache**. The cache is **refreshed on every
-  DB write**; in-flight requests **pause during the refresh**, then resume. A
-  request colliding with a refresh sees a **slight latency spike — by design**
-  (rationale in `DECISIONS.md`, D-001).
+- Serves **endpoint configuration** (accepted event types, area URLs, `deliver`
+  flags) from an **in-memory cache**. The cache holds **slow-changing config
+  only** and is refreshed on a **config change** — not on the high-frequency
+  event/attempt writes. On a change, the update is **pushed** to the delivery
+  loop; a queue with work rereads on its next pass, an empty queue skips it. Only
+  active queues can see a refresh-collision spike — **by design** (rationale in
+  `DECISIONS.md`, D-001).
 
 ### 4.2 Main Program (Go) — ingest → route → dispatch → deliver
 Five stages, run as a continuous `while(true)` loop:
 
 1. **Ingest** — write a durable copy of the event to the DB, then attach an
-   **idempotency key** (used as the DB primary key).
+   **client idempotency key** (publish-side dedup) and a **server per-stream
+   sequence** (ordering + replay cursor).
 2. **Route** — place the event into its customer's queue, keyed by **customer
    ID**.
 3. **Worker dispatch** — a Go channel feeds worker routines that iterate the
@@ -151,40 +157,59 @@ Five stages, run as a continuous `while(true)` loop:
    **skipped, never reassigned**, so at most one worker touches a queue at a
    time (preserves per-customer ordering).
 4. **Deliver** — read the head item, check its event type against the
-   customer's accepted set (from cache), then POST to the endpoint. Success
-   dequeues; failure retries with bounded backoff; five failures auto-disables
-   the queue without dropping events.
-5. **End of pass** — after looping all queues, write any `deliver=false`
-   updates to the cache, then **read the cache back** as the source of truth
-   for the next pass.
+   customer's accepted set (from cache), then POST to **each enabled area URL**
+   for that event type. A `2xx` dequeues and releases the mutex. A `4xx` is
+   retried (a not-yet-stood-up or misconfigured receiver is common). A `5xx`
+   stops and **dead-letters** the item (kept in the DB, surfaced for replay).
+   Retries use an **in-memory skip counter** (`10 → 50 → 100 → 1000`): the
+   worker peeks, decrements, and moves on — it **never sleeps on backoff**, and
+   the skips burning down over the loop supply backoff and jitter for free.
+   After ~10 failures the item enters a **cold phase**: a `next_try_at` (+2h) is
+   written, the area is auto-disabled, and when it fires a single probe either
+   **resets the ladder** (auto-recovery) or re-arms the cold interval. Nothing
+   is dropped at any stage.
+5. **End of pass** — persist any `deliver=false` / `next_try_at` transitions.
+   Config changes are **pushed** from Service 1 and reread only by queues that
+   have work, so the constant event/attempt write stream never triggers a
+   cache refresh.
 
 ## 5. Data Model
 
 ### 5.1 Event object
 - Event type — one of the working set (see §5.3).
-- **Idempotency key** — attached at ingest, **used as the DB primary key**;
-  each event maps **1:1** to its DB row, so we never send the same event twice.
-- **`deliver` boolean** — controls whether the item is sent. Toggling it stops
-  delivery but **keeps enqueuing** items (non-destructive pause). Flows
-  object → DB → cache.
-- Endpoint URL — the target the worker POSTs to.
+- **Client idempotency key** — supplied/derived at ingest; dedups the **publish
+  side** (a retried `POST /events` does not create two logical events) and is the
+  key handed to receivers for their own dedup.
+- **Server per-stream sequence** — a monotonic number per ordered stream; anchors
+  **ordering (D-011)** and is the **replay cursor**, so FIFO survives a restart
+  (reconstructed from the DB in sequence order).
+- **`deliver` boolean** (per area) — controls whether an area is sent to.
+  Toggling it stops delivery but **keeps enqueuing** items (non-destructive
+  pause). Flows object → DB → cache.
+- Endpoint URLs — one per enabled **area** (§5.2) for the event type.
 
-### 5.2 Endpoint model — one-hot event→URL matrix (per customer)
+### 5.2 Endpoint model — one-hot event→URL matrix with per-event areas (per customer)
 Each customer row uses a **one-hot layout**: per event type, a **flag plus its
-own URL**. Example:
+own URL**, and each event type fans out across a small fixed set of **areas**
+(default `test`, `dev`, `prod`). **Each area has its own URL, its own `deliver`
+flag, and its own failure/skip state.** Example (one event type):
 
 | field | value |
 |---|---|
 | `payment.failed` | `1` |
-| `payment.failed_URL` | `https://customer.example/webhooks/payment-failed` |
-| `order.created` | `0` |
-| `order.created_URL` | `https://customer.example/webhooks/order-created` |
+| `payment.failed.prod_URL` | `https://customer.example/hooks/payment-failed` |
+| `payment.failed.prod_deliver` | `1` |
+| `payment.failed.dev_URL` | `https://dev.customer.example/hooks/payment-failed` |
+| `payment.failed.dev_deliver` | `0` |
 
-Routing reads the **flag + paired URL** to decide where each event type goes, so
-a customer can register a **distinct URL per event type**. Keeping the flag
-separate from the URL lets a customer **register a URL without turning delivery
-on** — they can pre-plan an endpoint they haven't stood up yet without being
-bombarded. (Design stance and alternatives: `DECISIONS.md`, D-013.)
+Routing reads the **flag + per-area URL/flag** to decide where each event type
+goes. Delivery makes **one call per enabled area**, and a dead or disabled area
+backs off (or auto-disables) **independently** — one sink's outage never blocks a
+healthy sibling. Keeping the flag separate from the URL lets a customer
+**register a URL without turning delivery on** — pre-planning an endpoint they
+haven't stood up yet without being bombarded. Areas are a **fixed small set** on
+the assumption fan-out per event type stays bounded. (Design stance and
+alternatives: `DECISIONS.md`, D-013.)
 
 ### 5.3 Working event set
 The brief doesn't enumerate event types, so this build fixes five examples:
@@ -199,40 +224,51 @@ The brief doesn't enumerate event types, so this build fixes five examples:
 | Publish an event | Ingest (§4.2 stage 1) |
 | Deliver to all matching endpoints over HTTP | Route + deliver (§4.2 stages 2, 4) |
 | Reliable delivery, sensible recovery, no loss | Durable DB copy + bounded backoff + keep-on-failure (§7) |
-| Robust to duplicate delivery | Idempotency key = DB primary key (§5.1) |
+| Robust to duplicate delivery | Client idempotency key (ingest dedup) + receiver dedup (§5.1) |
 | Customers understand what happened | DB event log + attempts + dashboard drill-down (§7) |
-| Responsive under load / misbehaving receivers | One-worker-per-queue + skip-mutexed + horizontal scaling |
+| Responsive under load / misbehaving receivers | One-worker-per-queue + non-blocking skip-count backoff + horizontal scaling |
 | UI (register / history / drill-down) | §8 |
 
 ## 7. Delivery, Retry & Recovery Behavior
 
 - **Delivery-time filtering.** An event whose type is not in the customer's
   accepted set is **dequeued silently** and the loop moves on. Filtering happens
-  at delivery time (via the cache read), enabling **near-real-time** changes to
-  a customer's subscription — a change takes effect on the **next cache read**,
-  with no multi-minute propagation and no code changes (`DECISIONS.md`, D-009).
-- **Success.** An HTTP `200` dequeues the item and releases the queue mutex.
+  at delivery time (via the cache), enabling **near-real-time** changes to a
+  customer's subscription — a change takes effect on the **next pass**, with no
+  multi-minute propagation and no code changes (`DECISIONS.md`, D-009).
+- **Success.** Any HTTP `2xx` dequeues the item and releases the queue mutex.
   (Note: "delivered" is inferred from the positive return — see `DECISIONS.md`,
   P-004.)
-- **Failure.** Bounded **exponential backoff, max 5 attempts:**
-  `3s → 10s → 30s → 1m → 2m`. Each failure **increments an attempt counter in
-  the DB**, enabling trend analysis and full traceability.
-- **After 5 failures.** The queue is **kept in place** (no event loss), the
-  endpoint is **auto-disabled** (`deliver=false`), the state is **logged to the
-  DB**, and the OFF flag is **surfaced in the dashboard** for the customer to
-  re-enable.
-- **Recovery.** When a disabled queue is re-enabled, we **do not blast the whole
-  backlog at once** — events stay staggered so the receiver catches up without
-  being overwhelmed.
-- **Per-customer backoff (extensibility).** Each customer can choose their own
-  backoff curve; **jitter remains service-controlled**.
+- **Response-code policy.** `4xx` is **retried** — a not-yet-stood-up or
+  misconfigured receiver is common and clears on its own. `5xx` is treated as
+  **non-transient**: we stop and **dead-letter** the item (kept durably in the
+  DB, surfaced for replay) rather than re-sending an identical payload into a
+  receiver that is erroring on it.
+- **Retry (hot phase).** Backoff is an **in-memory skip counter**, re-armed on
+  each failure to an escalating value (`10 → 50 → 100 → 1000`). A worker only
+  attempts an item at `0`; otherwise it **decrements and moves on immediately** —
+  it never sleeps and never parks the queue through a backoff window. The skips
+  burning down over the loop supply **backoff and jitter for free**, with no
+  per-attempt DB write and no timer subsystem.
+- **Escalation (cold phase).** After ~10 failures the item is already hours of
+  accumulated backoff deep and hot-spinning only grows the backlog. At that point
+  a single **`next_try_at`** (e.g. +2h) is written, the area is **auto-disabled**
+  (`deliver=false`), and the OFF flag is **surfaced in the dashboard**. Events
+  are **kept in place** — no loss.
+- **Recovery (self-heal).** When `next_try_at` fires, one probe is sent: success
+  **resets the ladder** and the area returns to live automatically (no human
+  step); failure re-arms another cold interval. A customer may also re-enable
+  early from the dashboard; on re-enable the backlog is **staggered**, not
+  blasted.
+- **Per-endpoint tuning (extensibility).** The skip ladder and cold interval are
+  per-area tunable; the escalation shape stays service-controlled.
 
 ## 8. UI Scope
 
 A usable web UI, behind login, that lets customers:
-- Register / edit endpoints and their accepted event types (takes effect
-  near-real-time via the next cache read).
-- Toggle `deliver` on/off per endpoint (including re-enabling after an
+- Register / edit endpoints (per-area URLs) and their accepted event types
+  (takes effect near-real-time via the pushed config reread).
+- Toggle `deliver` on/off per **area** (including re-enabling after an
   auto-disable).
 - Browse an event's **delivery history**.
 - Drill into a **failed delivery**: its attempts, the response it got, and why
@@ -247,8 +283,8 @@ UI polish is explicitly deprioritized; functionality is what matters.
 | Per-queue ordering (arrival order) | **In** — FIFO enqueue + one worker per queue |
 | One slow endpoint doesn't delay others | **In** — a slow endpoint ties up only its own worker |
 | Noisy-neighbor fairness | **In** — no customer ever gets more than one worker |
-| Auto-backoff + self-healing recovery, no drops | **In** — bounded backoff, keep-on-failure, staggered recovery |
-| Replay after a chosen point | **Deferred (seam built)** — DB event log + idempotency make it a later DB-wiring add-on |
+| Auto-backoff + self-healing recovery, no drops | **In** — skip-count hot phase + cold `next_try_at` probe that auto-resets on recovery, no drops |
+| Replay after a chosen point | **Deferred (seam built)** — DB event log + per-stream sequence (cursor) + client idempotency key make it a later DB-wiring add-on |
 | Load-test demonstrations | **Out of scope** — external test harness |
 
 Rationale for the conscious cuts is recorded in `DECISIONS.md`.

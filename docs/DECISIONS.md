@@ -14,24 +14,30 @@ company while shipping a sensible default.
 
 ## Decision Records
 
-### D-001 — Service 1 is a standalone data service with a read-through cache
+### D-001 — Service 1 is a standalone data service with a config read-through cache
 - **Decision.** A standalone data service owns the SQL database (system of
-  record) and serves reads from an in-memory cache. Its connection pool is
+  record) and serves **endpoint configuration** (accepted event types, area
+  URLs, per-area `deliver` flags) from an in-memory cache. Its connection pool is
   **reused, never closed**, so the API's SQL connection is never the point of
-  failure. The cache is **refreshed on every DB write**; requests **pause during
-  the refresh**, then resume.
-- **Tradeoff.** A request colliding with a refresh sees a **slight latency
-  spike** — accepted by design.
-- **Why.** Cache reads avoid an extra **I/O + round-trip to SQL** on every
-  lookup. Amortized over a full day of traffic, the repeated SQL round-trips
-  would cost **more** total latency than the occasional pause-on-write. We trade
-  rare small spikes for a faster steady state on reads.
+  failure. The cache holds **slow-changing config only** and is refreshed on a
+  **config change**, not on the high-frequency event/attempt writes. On a change,
+  the update is **pushed** to the delivery loop: a queue that is **empty skips the
+  reread**; a queue **with work rereads** so the change takes effect on its next
+  pass.
+- **Tradeoff.** A queue with in-flight work that collides with a config push sees
+  a **slight latency spike** — accepted by design, and scoped to active queues
+  only.
+- **Why.** Scoping the cache to config means the constant stream of event and
+  attempt writes never invalidates it, so there is **no stop-the-world refresh
+  under delivery load**. Cache reads still avoid a SQL round-trip on every routing
+  decision; the only refresh cost is paid on the rare config edit, and only by
+  queues actually doing work.
 
 ### D-002 — Persist a durable copy of every event, then attach an idempotency key
 - **Decision.** On ingest, write the event to the DB **first** (durable copy),
   then attach an **idempotency key** for use when shipping to customers.
 - **Why.** Durability before delivery is what makes "no lost events" possible;
-  the key is the basis for duplicate-safety (D-007).
+  the keys are the basis for duplicate-safety and ordering (D-007).
 
 ### D-003 — Fan out by customer into an array of queues
 - **Decision.** Route each event on **customer ID** into that customer's own
@@ -49,18 +55,40 @@ company while shipping a sensible default.
 - **Why.** At most one worker per queue at a time guarantees **in-order delivery
   per customer** and is the foundation of the fairness property (D-012).
 
-### D-005 — Retry: bounded exponential backoff, then auto-disable (no drop)
-- **Decision.** On failure, retry with **exponential backoff, max 5 attempts**:
-  `3s → 10s → 30s → 1m → 2m`. Each failure **increments an attempt counter in the
-  DB**. After the fifth failure, **keep the queue** (no loss), set
-  `deliver=false` (auto-disable), log the state to the DB, and surface the OFF
-  flag in the dashboard. On re-enable, the backlog is **staggered**, not blasted.
-- **Extensibility.** Each customer can choose their own backoff curve; **jitter
-  stays service-controlled**.
-- **Why.** Bounded retries recover from transient failures without hammering a
-  down receiver; keeping the queue preserves the no-loss guarantee; DB attempt
-  counts give traceability and trend analysis (e.g. "at x:30 it usually takes
-  3–5 requests").
+### D-005 — Retry: two-phase — in-memory skip-count (hot), then cold `next_try_at` (no drop)
+- **Decision.** Failure handling runs in two phases:
+  - **Hot phase (in-memory, no per-attempt DB write).** Each queued item carries
+    a small integer **skip counter**. A worker only attempts an item when its
+    counter is `0`; otherwise it **decrements and moves on immediately** — the
+    worker never sleeps and never holds a queue through a backoff window. On
+    failure, the counter is re-armed to an escalating value
+    (`10 → 50 → 100 → 1000`). The wall-clock delay is however long those skips
+    take to burn down at the loop's current speed, which yields **backoff and
+    jitter for free** — roughly 1–5s early, 10–40s later, widening as failures
+    mount — with no timer subsystem.
+  - **Cold phase (DB-backed, rare).** After ~10 hot failures the item is already
+    hours of accumulated backoff deep, and continuing to hot-spin only grows the
+    backlog. At that point we write a single **`next_try_at`** (e.g. +2h), take
+    the area out of the hot loop, set `deliver=false`, and surface the OFF flag in
+    the dashboard. When `next_try_at` fires we send **one probe**: success
+    **resets the whole ladder** and the area returns to live; failure re-arms
+    another cold interval. Recovery is therefore **automatic** (no human step
+    required) while still allowing manual re-enable from the dashboard.
+- **Response-code policy.** `4xx` is **retried** — a not-yet-stood-up or
+  misconfigured receiver is common and resolves on its own (e.g. a `404` before
+  the endpoint is deployed, or a payload the receiver isn't accepting yet). `5xx`
+  is treated as **non-transient by policy**: we stop retrying and **dead-letter**
+  the item (kept durably in the DB, surfaced for replay) rather than re-sending an
+  identical payload into a receiver that is erroring on it. Nothing is dropped —
+  the no-loss guarantee holds through the dead-letter path.
+- **Extensibility.** The skip ladder and cold interval are per-area tunable; the
+  escalation shape stays service-controlled.
+- **Why.** Skip-counting keeps the hot path entirely in memory (no per-attempt DB
+  write, no timer heap), makes backoff self-jittering, and — crucially — frees the
+  worker instantly instead of parking it through a backoff window. The cold phase
+  caps unbounded backlog growth while preserving automatic self-heal, and the DB
+  carries a `next_try_at` only for the rare chronically-failing case rather than a
+  timestamp per attempt.
 
 ### D-006 — `deliver` boolean: pause without loss
 - **Decision.** The event/endpoint object carries a **`deliver` boolean**.
@@ -69,15 +97,23 @@ company while shipping a sensible default.
 - **Why.** A non-destructive pause lets a customer (or the auto-disable path)
   halt delivery while the service retains everything for later.
 
-### D-007 — Idempotency: our key is the DB primary key; receiver dedup is theirs
-- **Decision.** Our **idempotency key is the DB primary key**, with each event
-  mapped **1:1** to its row. This prevents *us* from sending the same event twice
-  (no collisions, no accidental resends). **Receiver-side duplicate suppression**
-  (acting on the key to avoid double-processing) is the **consumer's**
-  responsibility.
-- **Why.** We can guarantee our own side cleanly; we cannot guarantee the
-  receiver's processing semantics, so we provide the key and let them enforce
-  dedup.
+### D-007 — Idempotency and ordering use two distinct keys
+- **Decision.** Two separate fields, because they solve two different problems:
+  - **Client idempotency key** — supplied (or derived) at **ingest** and used to
+    **dedup the publish side**: a publisher that retries `POST /events` (timeout,
+    network blip) does not create two logical events. This is the key we hand to
+    receivers, so **receiver-side duplicate suppression** stays the consumer's
+    responsibility.
+  - **Server per-stream sequence** — a monotonic number assigned per ordered
+    stream, used for **ordering (D-011)** and as the **replay cursor**. It is what
+    lets per-endpoint order survive a process restart (reconstructed from the DB
+    in sequence order) and lets replay resume from a chosen point.
+- **Why.** A client-supplied dedup key cannot double as a monotonic ordering
+  sequence, and a server sequence cannot dedup a client's retries. Separating them
+  keeps both guarantees clean; collapsing them into one field would break one or
+  the other. We guarantee our own send/ordering cleanly; we cannot guarantee the
+  receiver's processing semantics, so we provide the idempotency key and let them
+  enforce dedup.
 
 ### D-008 — Array-of-queues over a pure queue (traceability > latency)
 - **Decision.** Use per-customer queues with per-queue processing rather than a
@@ -106,31 +142,48 @@ company while shipping a sensible default.
 ### D-011 — Ordering via arrival-order enqueue (no timing-reorder layer)
 - **Decision.** Items are **enqueued in arrival order** and delivered FIFO per
   queue; the single-worker-per-queue invariant preserves order. We **do not** add
-  timing-based reordering queues.
+  timing-based reordering queues. Arrival order is anchored by the **server
+  per-stream sequence (D-007)**, so FIFO is reconstructable from the DB after a
+  restart rather than living only in memory.
 - **Tradeoff.** A slow receiver can perturb strict ordering in edge cases.
 - **Why.** A reordering layer is a large latency/complexity cost for marginal
   correctness. **"99.9% right and fast" beats "100% right and much slower."**
 
 ### D-012 — Noisy-neighbor fairness via one-worker-per-queue
 - **Decision.** Because a queue is mutexed and workers bind to **one queue at a
-  time**, **no customer is ever guaranteed more than one worker**.
+  time**, **no customer is ever guaranteed more than one worker**. The mutex is
+  held only for the duration of an actual delivery pass (the per-area fan-out
+  calls), **not** through backoff — backoff is skip-counting (D-005), so a
+  backed-off queue holds nothing.
 - **Why.** A single flooded queue can occupy at most one worker, so it **cannot
-  monopolize compute** — the other customers keep flowing. (The cost side of this
-  same invariant is P-001.)
+  monopolize compute** — the other customers keep flowing. Because backoff no
+  longer parks a worker, a *failing* queue does not subtract from the pool either.
+  (The residual cost of the skip model is P-001.)
 
-### D-013 — Endpoint model: one-hot event→URL mapping per customer
+### D-013 — Endpoint model: one-hot event→URL matrix, with per-event **areas**
 - **Decision.** Each customer row is a **one-hot** matrix: per event type, a
-  **flag plus its own URL**. Routing reads the flag + paired URL.
-- **Tradeoff.** One-hot is generally considered bad practice; this is a
-  deliberate exception because the domain *is* a subscription matrix (which
-  events → which URL).
+  **flag plus its own URL**. Each event type additionally fans out across a small
+  fixed set of **areas** (default three: `test`, `dev`, `prod`), so one event type
+  can target multiple URLs. **Each area carries its own URL, its own `deliver`
+  flag, and its own failure/skip state**, independent of its siblings.
+- **Delivery.** When a worker delivers an event, it makes **one call per enabled
+  area** for that event type; the per-area calls are independent, so a **dead or
+  disabled area backs off (or auto-disables) on its own without blocking a healthy
+  sibling area**. This is how "deliver to all matching endpoints" is satisfied
+  while keeping per-endpoint isolation.
+- **Tradeoff.** One-hot is generally considered bad practice; this is a deliberate
+  exception because the domain *is* a subscription matrix (which events → which
+  URLs). Areas are a **fixed small set** on the assumption that fan-out per event
+  type does not grow large; a customer needing arbitrarily many sinks is out of
+  scope for this build.
 - **Why.** Separating the flag from the URL lets a customer **register a URL
-  without turning delivery on** — they can pre-plan an endpoint they haven't
-  stood up yet without being bombarded. If presence-of-URL alone meant "deliver,"
-  we could flood a reserved-but-not-ready endpoint.
+  without turning delivery on** — pre-planning an endpoint they haven't stood up
+  yet without being bombarded. Per-area flags + failure state give each sink its
+  own on/off and its own backoff, so one sink's outage never starves another.
 - **Left open to the company** (encode the seam, don't hard-assume): (1) a
-  **default URL** that receives everything, or (2) **each event type managed
-  fully independently** (the current one-hot leaning).
+  **default URL** that receives everything, (2) each event type managed fully
+  independently (current leaning), or (3) promoting **areas** from a fixed set to
+  an arbitrary list of named sinks if fan-out demand grows.
 
 ### D-014 — Considered: batch/array delivery (currently out of scope)
 - **Decision.** Considered but not adopted now: queue ~5 items and **send an
@@ -150,24 +203,22 @@ company while shipping a sensible default.
 These are documented on purpose. None is engineered around, because none is a
 large enough issue to justify the complexity right now.
 
-### P-001 — Worker starvation when many endpoints are down
-- **Shape.** A worker is **fully stuck on its one customer** through the entire
-  backoff window (it holds the mutex and does not move on). With, say, 5 workers
-  and 4 endpoints down, only ~1 worker is effectively delivering for up to 2
-  minutes.
-- **Scope correction.** A **single slow endpoint does not hurt the system** — it
-  ties up only its own worker, and event API calls are generally fast, so the
-  rest still feel near-instantaneous. This is only a concern in the pathological
-  *all-workers-stuck* case.
-- **Documented tradeoff (accepted).** If **all workers stall simultaneously**,
-  the overwhelmingly likely root cause is a **larger cloud/infrastructure
-  outage**, not a flaw in this design. In that world, **~4 minutes of workers
-  spinning on backoff is far less worrisome than, say, AWS us-east-1 going
-  down** — when the underlying platform is down, webhook delivery latency is not
-  the headline problem. We therefore consciously accept this failure mode rather
-  than adding complexity to defend against it, and rely on **horizontal scaling**
-  for the non-pathological load cases. This is a deliberate, documented tradeoff,
-  not an oversight.
+### P-001 — Ring-scan cost and load-coupled skip intervals
+- **Shape.** Because backoff is skip-counting (D-005), workers must still **visit**
+  a backed-off queue to decrement its counter, so per-pass work scales with the
+  number of resident queues (D-003 keeps empties). And because a "skip" is
+  denominated in **loop iterations**, the real-time backoff interval **varies with
+  overall load** — faster when the system is idle, slower when busy.
+- **Scope correction.** Workers are **never blocked**: a peek-and-decrement is
+  microseconds, so a failing endpoint no longer subtracts a worker from the pool
+  the way a sleep-hold would. The old "all-workers-stuck through the backoff
+  window" failure mode is **designed out**, not accepted.
+- **Documented tradeoff (accepted).** The load-coupling is a feature at the margin
+  (a busier system backs off harder) and bounded at the tail by the **cold
+  `next_try_at` phase**, which pulls chronically-failing endpoints out of the hot
+  ring entirely. The residual ring-scan cost is covered by **horizontal scaling**
+  until a ready-queue index (only visit due, non-empty queues) becomes worth
+  building. This is a deliberate, documented tradeoff, not an oversight.
 
 ### P-002 — Memory growth from backlog while an endpoint is paused/down
 - **Shape.** While requests stack up in a queue, **RAM and local storage** rise
@@ -193,9 +244,9 @@ large enough issue to justify the complexity right now.
   acknowledged as theoretically possible.
 
 ### P-004 — "Delivered" is inferred from a positive HTTP return
-- **Shape.** We treat an HTTP **`200` as "delivered."** A 200 does not strictly
+- **Shape.** We treat any HTTP **`2xx` as "delivered."** A 2xx does not strictly
   prove the receiver durably processed the event, so there is a gap between
-  "we got a 200" and "the receiver truly handled it."
+  "we got a 2xx" and "the receiver truly handled it."
 - **Mitigation path.** The later redelivery system is simply **checkboxes to
   re-enqueue** those items from the DB; idempotency makes re-sends safe.
 - **Position.** A gap worth knowing, not a large issue, not engineered around.
@@ -205,8 +256,9 @@ large enough issue to justify the complexity right now.
 ## Extensibility Seams
 
 - **Array-of-queues** — backbone for fairness and per-endpoint isolation.
-- **DB-backed event log** (idempotency key = primary key) — enables a future
-  **replay / enqueue-from-DB** service.
+- **DB-backed event log** (client idempotency key + server per-stream sequence)
+  — the sequence is the replay cursor; enables a future **replay /
+  enqueue-from-DB** service.
 - **`deliver` / `delivered` booleans** — control seam for pause/resume and
   backlog offload.
 - **Horizontal worker scaling** — scaling seam for the starvation pitfall
@@ -230,9 +282,11 @@ perfectly good outcome** while quietly breaking the basics is not.
 - **No slow endpoint delays others** — **In / satisfied** by one-worker-per-queue
   (P-001 scope correction).
 - **Noisy-neighbor fairness** — **In.** D-012.
-- **Auto-backoff + self-heal recovery, no drops** — **In.** D-005.
+- **Auto-backoff + self-heal recovery, no drops** — **In.** D-005 (skip-count hot
+  phase + cold `next_try_at` probe that auto-resets on recovery).
 - **Replay after a chosen point** — **Consciously deferred.** The seam is built:
-  the DB is the event log and idempotency makes replay duplicate-safe, so it's
+  the DB is the event log, the **per-stream sequence (D-007)** is the replay
+  cursor, and the client idempotency key makes replay duplicate-safe — so it's
   achievable later with a bit of DB wiring + enqueuing from the DB. Not
   implemented now.
 - **Load-test demonstrations** — **Out of scope.** Done by an external "test
