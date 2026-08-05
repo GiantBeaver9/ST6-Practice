@@ -320,7 +320,7 @@ func TestListEvents_MissingOrInvalidLimit_UsesDefault(t *testing.T) {
 	base := time.Now().Add(-time.Hour).UTC()
 	for i := 0; i < defaultListLimit+5; i++ {
 		ev := &model.Event{
-			ID:         "e" + strconvItoa(i),
+			ID:         "e" + strconv.Itoa(i),
 			CustomerID: "acme",
 			EventType:  "order.created",
 			Status:     model.StatusPending,
@@ -386,32 +386,4 @@ func TestListEvents_NoMatches_ReturnsEmptyArrayNotNull(t *testing.T) {
 	if len(body.Events) != 0 {
 		t.Fatalf("expected 0 events for unknown customer, got %d", len(body.Events))
 	}
-}
-
-// strconvItoa avoids importing strconv twice under two names in this file;
-// it's a tiny local wrapper kept private to the test file.
-func strconvItoa(i int) string {
-	return time.Unix(0, 0).Add(time.Duration(i) * time.Nanosecond).String()[:0] + itoa(i)
-}
-
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	neg := i < 0
-	if neg {
-		i = -i
-	}
-	var b [20]byte
-	pos := len(b)
-	for i > 0 {
-		pos--
-		b[pos] = byte('0' + i%10)
-		i /= 10
-	}
-	if neg {
-		pos--
-		b[pos] = '-'
-	}
-	return string(b[pos:])
 }

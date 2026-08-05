@@ -120,14 +120,14 @@ func (a *API) handlePublish(w http.ResponseWriter, r *http.Request) {
 
 // eventListRow is one row of GET /api/events (CONTRACT.md §B.2).
 type eventListRow struct {
-	ID             string             `json:"id"`
-	CustomerID     string             `json:"customer_id"`
-	EventType      string             `json:"event_type"`
-	Status         model.EventStatus  `json:"status"`
-	CreatedAt      time.Time          `json:"created_at"`
-	AttemptCount   int                `json:"attempt_count"`
-	LastStatusCode int                `json:"last_status_code"`
-	LastError      string             `json:"last_error"`
+	ID             string            `json:"id"`
+	CustomerID     string            `json:"customer_id"`
+	EventType      string            `json:"event_type"`
+	Status         model.EventStatus `json:"status"`
+	CreatedAt      time.Time         `json:"created_at"`
+	AttemptCount   int               `json:"attempt_count"`
+	LastStatusCode int               `json:"last_status_code"`
+	LastError      string            `json:"last_error"`
 }
 
 // handleListEvents serves GET /api/events?customer=<id>&limit=<n>, newest
