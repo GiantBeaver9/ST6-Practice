@@ -7,3 +7,7 @@
 .env
 pgdata/
 pgsock/
+
+# built module binaries (package main at module root)
+/loadgen/loadgen
+/mock-receiver/mock-receiver
