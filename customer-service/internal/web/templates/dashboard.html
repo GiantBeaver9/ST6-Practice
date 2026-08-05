@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Dashboard</title>
+</head>
+<body>
+  <h1>Dashboard — {{.CustomerID}}</h1>
+  <p>
+    <a href="/events">Event history</a>
+    &nbsp;|&nbsp;
+    <form style="display:inline" method="post" action="/logout">
+      <button type="submit">Log out</button>
+    </form>
+  </p>
+
+  <h2>Endpoint matrix</h2>
+  <table border="1" cellpadding="4" cellspacing="0">
+    <tr>
+      <th>Event type</th>
+      <th>Subscribed</th>
+      <th>URL</th>
+      <th>Deliver</th>
+      <th>Status</th>
+      <th>Update</th>
+      <th></th>
+    </tr>
+    {{range .Rows}}
+    <tr>
+      <td>{{.EventType}}</td>
+      <td>{{if .Subscribed}}yes{{else}}no{{end}}</td>
+      <td>{{.URL}}</td>
+      <td>{{if .Deliver}}on{{else}}<strong>OFF</strong>{{end}}</td>
+      <td>{{if .DisabledReason}}<span style="color:red">{{.DisabledReason}}</span>{{end}}</td>
+      <td>
+        <form method="post" action="/endpoints">
+          <input type="hidden" name="event_type" value="{{.EventType}}">
+          <label><input type="checkbox" name="subscribed" value="true" {{if .Subscribed}}checked{{end}}> subscribed</label>
+          <input type="text" name="url" value="{{.URL}}" placeholder="https://example.com/hook" size="30">
+          <label><input type="checkbox" name="deliver" value="true" {{if .Deliver}}checked{{end}}> deliver</label>
+          <button type="submit">Save</button>
+        </form>
+      </td>
+      <td>
+        <form method="post" action="/endpoints/{{.EventType}}/toggle">
+          <button type="submit">{{if .Deliver}}Turn off{{else}}Turn on{{end}}</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+  </table>
+
+  <h2>Publish (demo helper)</h2>
+  <form method="post" action="/publish">
+    <select name="event_type">
+      {{range .EventTypeOptions}}<option value="{{.}}">{{.}}</option>{{end}}
+    </select>
+    <input type="text" name="payload" placeholder='{"any":"json"}' size="40">
+    <button type="submit">Publish</button>
+  </form>
+</body>
+</html>

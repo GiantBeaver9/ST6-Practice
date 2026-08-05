@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Event detail</title>
+</head>
+<body>
+  <h1>Event {{.Event.ID}}</h1>
+  <p><a href="/events">Back to history</a></p>
+
+  <ul>
+    <li>Customer: {{.Event.CustomerID}}</li>
+    <li>Type: {{.Event.EventType}}</li>
+    <li>Status: {{.Event.Status}}</li>
+    <li>Created: {{.Event.CreatedAt}}</li>
+    <li>Outstanding reason: {{if .OutstandingReason}}{{.OutstandingReason}}{{else}}(none){{end}}</li>
+  </ul>
+
+  <h2>Attempts</h2>
+  <table border="1" cellpadding="4" cellspacing="0">
+    <tr>
+      <th>#</th>
+      <th>Success</th>
+      <th>Status code</th>
+      <th>Response</th>
+      <th>Error</th>
+      <th>At</th>
+    </tr>
+    {{range .Attempts}}
+    <tr>
+      <td>{{.AttemptNo}}</td>
+      <td>{{if .Success}}yes{{else}}no{{end}}</td>
+      <td>{{.StatusCode}}</td>
+      <td>{{.ResponseSnippet}}</td>
+      <td>{{.Error}}</td>
+      <td>{{.At}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="6">No attempts yet.</td></tr>
+    {{end}}
+  </table>
+</body>
+</html>

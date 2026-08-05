@@ -48,7 +48,7 @@ type EventDetail struct {
 		CreatedAt  time.Time `json:"created_at"`
 		UpdatedAt  time.Time `json:"updated_at"`
 	} `json:"event"`
-	Attempts         []EventAttempt `json:"attempts"`
+	Attempts          []EventAttempt `json:"attempts"`
 	OutstandingReason string         `json:"outstanding_reason"`
 }
 
