@@ -56,5 +56,17 @@ services:
       postgres:
         condition: service_healthy
 
+  # Test target for load / noisy-neighbor runs. Seed customer endpoints to point
+  # at http://mock-receiver:9099/<ok|slow|err|...>?c=<id>, then run loadgen.
+  mock-receiver:
+    build:
+      context: ../mock-receiver
+      dockerfile: Dockerfile
+    environment:
+      MOCK_ADDR: ":9099"
+      SLOW_MS: "2000"
+    ports:
+      - "9099:9099"
+
 volumes:
   pgdata:
