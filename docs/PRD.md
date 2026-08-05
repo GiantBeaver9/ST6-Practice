@@ -110,7 +110,7 @@ and delivers.
 │                 ├─ 2xx ─► DEQUEUE ─► release MUTEX                        │
 │                 ├─ 4xx ─► RETRYABLE (not-stood-up / misconfig, any side)  │
 │                 ├─ 5xx ─► non-transient: STOP + DEAD-LETTER (kept in DB)  │
-│                 └─ TIMEOUT ─► failure; 8 total ─► REMOVE queue (DB safe)  │
+│                 └─ TIMEOUT ─► failure; 8 total ─► REMOVE area (DB safe)   │
 │              on retry ─► re-arm in-mem SKIP counter (10→50→100→1000)      │
 │                        worker PEEKS, decrements, MOVES ON — never sleeps  │
 │                        skips burn over the loop = free backoff + jitter   │
@@ -245,16 +245,17 @@ The brief doesn't enumerate event types, so this build fixes five examples:
   enough headroom for a slow receiver without letting one hold up its worker (the
   queue mutex is held only for the in-flight call, so the timeout is the ceiling
   on per-endpoint occupancy). A timeout is a failure; **8 timeouts** for an area
-  **removes its in-memory queue** — events stay durable in the DB and redeliver
-  via the cold path, so nothing is lost (`DECISIONS.md`, D-015).
+  **removes that area from active delivery** (the customer's queue keeps serving
+  healthy areas) — events stay durable in the DB and redeliver via the cold path,
+  so nothing is lost (`DECISIONS.md`, D-015).
 - **Response-code policy.** `4xx` is **retried** — a not-yet-stood-up or
   misconfigured receiver is common and clears on its own. `5xx` is treated as
   **non-transient**: we stop and **dead-letter** the item (kept durably in the
   DB, surfaced for replay) rather than re-sending an identical payload into a
   receiver that is erroring on it.
-- **Retry (hot phase).** Backoff is an **in-memory skip counter**, re-armed on
-  each failure to an escalating value (`10 → 50 → 100 → 1000`). A worker only
-  attempts an item at `0`; otherwise it **decrements and moves on immediately** —
+- **Retry (hot phase).** Backoff is a **per-area in-memory skip counter**, re-armed
+  on each failure to an escalating value (`10 → 50 → 100 → 1000`). A worker only
+  attempts an area at `0`; otherwise it **decrements and moves on immediately** —
   it never sleeps and never parks the queue through a backoff window. The skips
   burning down over the loop supply **backoff and jitter for free**, with no
   per-attempt DB write and no timer subsystem.

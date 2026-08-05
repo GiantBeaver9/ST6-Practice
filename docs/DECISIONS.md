@@ -33,9 +33,10 @@ company while shipping a sensible default.
   decision; the only refresh cost is paid on the rare config edit, and only by
   queues actually doing work.
 
-### D-002 — Persist a durable copy of every event, then attach an idempotency key
+### D-002 — Persist a durable copy of every event, then assign its keys
 - **Decision.** On ingest, write the event to the DB **first** (durable copy),
-  then attach an **idempotency key** for use when shipping to customers.
+  then attach the **client idempotency key** and assign the **server per-stream
+  sequence** (D-007) for use when shipping to customers.
 - **Why.** Durability before delivery is what makes "no lost events" possible;
   the keys are the basis for duplicate-safety and ordering (D-007).
 
@@ -57,10 +58,11 @@ company while shipping a sensible default.
 
 ### D-005 — Retry: two-phase — in-memory skip-count (hot), then cold `next_try_at` (no drop)
 - **Decision.** Failure handling runs in two phases:
-  - **Hot phase (in-memory, no per-attempt DB write).** Each queued item carries
-    a small integer **skip counter**. A worker only attempts an item when its
-    counter is `0`; otherwise it **decrements and moves on immediately** — the
-    worker never sleeps and never holds a queue through a backoff window. On
+  - **Hot phase (in-memory, no per-attempt DB write).** Each **area** of the queue
+    head carries a small integer **skip counter** (so a dead `prod` never backs off
+    a healthy `dev`). A worker only attempts an area when its counter is `0`;
+    otherwise it **decrements and moves on immediately** — the worker never sleeps
+    and never holds a queue through a backoff window. On
     failure, the counter is re-armed to an escalating value
     (`10 → 50 → 100 → 1000`). The wall-clock delay is however long those skips
     take to burn down at the loop's current speed, which yields **backoff and
@@ -138,8 +140,8 @@ company while shipping a sensible default.
 - **Tradeoff.** Some objects are carried further than strictly necessary and then
   dropped late. Early filtering is possible and has its own tradeoffs.
 - **Why.** Late filtering enables **near-real-time** subscription changes: a
-  change takes effect on the **next cache read** instead of requiring
-  multi-minute propagation or code changes.
+  change takes effect on the **next pass** (via the pushed config reread, D-001)
+  instead of requiring multi-minute propagation or code changes.
 
 ### D-010 — UI: accept generated UI; reward is architecture, not aesthetics
 - **Decision.** The UI must be usable and functional (register endpoints, browse
@@ -210,9 +212,10 @@ company while shipping a sensible default.
   first attempt, 10s on the second, then leveled at 10s** for all later attempts.
   A timeout counts as a **delivery failure** and feeds the same skip ladder
   (D-005). A running count of **8 timeouts** for an area trips the **removal
-  path**: the **in-memory queue is dropped**, its **events remain durable in the
-  DB**, and redelivery continues from the DB via the cold `next_try_at` path — so
-  nothing is lost.
+  path**: that **area is removed from active delivery** (its in-memory backlog
+  released), its **events remain durable in the DB**, and redelivery continues
+  from the DB via the cold `next_try_at` path (by per-area sequence) — so nothing
+  is lost. The customer's queue keeps serving its healthy areas.
 - **Why (timeout values).** These are POSTs; the acknowledgement should be quick,
   and in the common case it lands in **milliseconds**. The 5s→10s headroom exists
   only for the occasional slow receiver — anything beyond that just **holds up the
@@ -222,8 +225,9 @@ company while shipping a sensible default.
 - **Why (8-timeout removal).** A sustained timeout is the strongest "nothing is
   listening" signal — worse than a fast `4xx`, which at least proves something
   answered. After 8 of them, continuing to hot-spin an apparently-dead endpoint
-  only grows the backlog, so we pull the queue out of memory (the seam in P-002)
-  and let the durable DB copy drive cold, jittered redelivery until it recovers.
+  only grows the backlog, so we pull that **area** out of active delivery (the seam
+  in P-002) and let the durable DB copy drive cold, jittered redelivery until it
+  recovers.
 
 ### D-016 — Two failure counters (timeout cap of 8 vs mixed-failure cold at ~10)
 - **Decision.** Removal/cold transition is driven by **two independent counters**,
@@ -299,8 +303,9 @@ large enough issue to justify the complexity right now.
 - **Removal path (partially wired via D-015).** The **8-timeout cap (D-015)**
   already triggers in-memory queue removal for apparently-dead endpoints; the
   general **size-threshold** version remains a seam: add a **`delivered` flag** in
-  the DB; if a queue exceeds a size threshold **and** its deliver flag is off,
-  **remove the in-memory queue** (events stay safe in the DB); add a
+  the DB; if a queue exceeds a size threshold **and** it is off (customer
+  `deliver` off or system `failure` set), **remove the in-memory queue** (events
+  stay safe in the DB); add a
   **backlog-drain function** that redelivers those DB objects separately with
   **jitter + backoffs**; once cleared, **re-enable** the queue. Idempotency is
   preserved throughout, so repeated sends won't duplicate on the receiver side.
@@ -330,8 +335,8 @@ large enough issue to justify the complexity right now.
 - **DB-backed event log** (client idempotency key + server per-stream sequence)
   — the sequence is the replay cursor; enables a future **replay /
   enqueue-from-DB** service.
-- **`deliver` / `delivered` booleans** — control seam for pause/resume and
-  backlog offload.
+- **`deliver` / `failure` / `delivered` booleans** — control seam for customer
+  pause, system auto-off, and backlog offload.
 - **Horizontal worker scaling** — scaling seam for the starvation pitfall
   (P-001).
 - **Backlog-drain function** (jittered redelivery from DB) — seam for the memory
