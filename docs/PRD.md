@@ -299,7 +299,7 @@ UI polish is explicitly deprioritized; functionality is what matters.
 | One slow endpoint doesn't delay others | **In** — a slow endpoint ties up only its own worker |
 | Noisy-neighbor fairness | **In** — no customer ever gets more than one worker |
 | Auto-backoff + self-healing recovery, no drops | **In** — skip-count hot phase → cold `next_try_at` probe that auto-clears the `failure` flag on recovery; customer pauses untouched; no drops |
-| Replay after a chosen point | **Deferred (seam built)** — DB event log + per-stream sequence (cursor) + client idempotency key make it a later DB-wiring add-on |
+| Replay after a chosen point | **Deferred (path named)** — event log is viewable now; redelivery = a manual service reading sequence A→X from the DB, re-injected through the single consumer (chronological, no reorder). Held back on DB-pool load (P-003) + unknown usage shape — see `DECISIONS.md` |
 | Load-test demonstrations | **Out of scope** — external test harness |
 
 Rationale for the conscious cuts is recorded in `DECISIONS.md`.

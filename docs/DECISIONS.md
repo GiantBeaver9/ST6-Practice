@@ -361,11 +361,21 @@ perfectly good outcome** while quietly breaking the basics is not.
 - **Auto-backoff + self-heal recovery, no drops** — **In.** D-005 (skip-count hot
   phase + cold `next_try_at` probe that auto-resets on recovery), gated by the
   system `failure` flag vs the customer `deliver` pause (D-006).
-- **Replay after a chosen point** — **Consciously deferred.** The seam is built:
-  the DB is the event log, the **per-stream sequence (D-007)** is the replay
-  cursor, and the client idempotency key makes replay duplicate-safe — so it's
-  achievable later with a bit of DB wiring + enqueuing from the DB. Not
-  implemented now.
+- **Replay after a chosen point** — **Consciously deferred (path named).** The
+  seam is built: the DB is the event log, the **per-stream sequence (D-007)** is
+  the replay cursor, and the client idempotency key makes replay duplicate-safe.
+  - **The path.** A manual redelivery service (ours or client-triggered) reads
+    events **from sequence A through X** off the DB and re-injects them **through
+    the single consumer** — preserving chronological order and the no-reorder
+    invariant (drain-then-resume, or fresh-sequence re-enqueue at the tail; the
+    two-stream race never arises because there is never a second consumer).
+  - **Playback for viewing is already available.** The event log and its delivery
+    history are browsable now (§8); only the *redelivery* is deferred.
+  - **Why not yet.** (1) On-demand replay for **all** customers risks
+    **overwhelming the DB connection pool** (P-003); and (2) we don't yet know
+    **how customers will actually use replay** — from-a-point, full re-sync,
+    selective — so committing a concrete mechanism now is **premature**. Better to
+    see real usage before fixing a shape.
 - **Load-test demonstrations** — **Out of scope.** Done by an external "test
   bomb" bursting events across ~30 customers; the architecture is designed to
   exhibit the properties when such a test is run.
