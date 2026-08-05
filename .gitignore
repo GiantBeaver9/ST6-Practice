@@ -1,0 +1,9 @@
+# Go
+/**/bin/
+*.exe
+*.test
+*.out
+# local env / postgres data
+.env
+pgdata/
+pgsock/
