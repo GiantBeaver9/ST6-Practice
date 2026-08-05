@@ -277,7 +277,8 @@ The brief doesn't enumerate event types, so this build fixes five examples:
 
 ## 8. UI Scope
 
-A usable web UI, behind login, that lets customers:
+A usable web UI, behind login, that lets customers (every read scoped to the
+authenticated **root customer ID** — see §10):
 - Register / edit endpoints (per-area URLs) and their accepted event types
   (takes effect near-real-time via the pushed config reread).
 - Toggle `deliver` on/off per **area** (the customer pause). A **`failure`**
@@ -301,3 +302,25 @@ UI polish is explicitly deprioritized; functionality is what matters.
 | Load-test demonstrations | **Out of scope** — external test harness |
 
 Rationale for the conscious cuts is recorded in `DECISIONS.md`.
+
+## 10. Security (fast pass)
+
+Security was not a top priority in the brief; this is a deliberate fast pass —
+one property designed in, two consciously deferred with their seams
+(`DECISIONS.md`, D-017).
+
+- **Tenant isolation (designed in).** Every event and row is keyed by a **root
+  customer ID** — the same spine that drives routing and fairness. The API/UI
+  **scope every read to the authenticated customer's ID**, so no customer can see
+  another's endpoints, events, or history.
+- **SSRF (deferred, seam noted).** Outbound POSTs go to customer-controlled URLs;
+  an **egress guard** (block loopback / link-local / internal ranges) sits at the
+  **delivery boundary** — one validation layer, no pipeline change.
+- **Payload signing / HMAC (deferred, seam noted).** A **per-payload signature
+  header** at the same delivery seam lets receivers verify authenticity and trust
+  the idempotency key.
+- **Why deferred.** The real question is whether to harden **in-process** or
+  **partition into per-customer apps** — which would hand us isolation and much of
+  the SSRF/tenancy boundary for free. That call deserves **trial-by-fire load
+  data** before we invest; over-engineering an in-process layer a partition may
+  render moot is the wrong order.

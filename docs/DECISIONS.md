@@ -241,6 +241,30 @@ company while shipping a sensible default.
   counter (e.g. a timeout counts as ~1.25 failures) if the two-counter bookkeeping
   proves not worth the fidelity.
 
+### D-017 — Security: tenant isolation is designed in; SSRF/HMAC are a deferred fast pass
+- **Tenant isolation (designed in, not deferred).** Every event and every row is
+  keyed by a **root customer ID** — the same spine that already drives routing and
+  fairness (D-003). The API/UI **scope every read to the authenticated customer's
+  ID**, so one customer can never see another's endpoints, events, or delivery
+  history. This was always the intent; it needed a coherent statement, not more
+  design.
+- **SSRF (deferred, seam noted).** We POST to customer-controlled URLs, so an
+  **egress guard** (block loopback / link-local / internal ranges, optional
+  allowlist) belongs at the **delivery boundary** — one validation layer at the
+  POST seam, addable without touching the pipeline.
+- **Payload signing / HMAC (deferred, seam noted).** A **per-payload signature
+  header**, computed at the same delivery seam, lets receivers verify the webhook
+  is genuinely ours (and trust the idempotency key they dedup on).
+- **Why defer.** These are real but were **not high on the brief's priority
+  list**, and the bigger question they touch — harden **in-process**, or
+  **partition the service into per-customer apps** (which hands us isolation,
+  blast-radius containment, and much of the SSRF/tenancy boundary almost for
+  free) — deserves **trial by fire first**. Over-engineering an in-process
+  security layer that could slow the whole system, when a per-customer partition
+  may make most of it moot, is the wrong order. We encode the seams
+  (delivery-boundary validation, customer-ID segregation) and revisit once real
+  load tells us which way to partition.
+
 ---
 
 ## Known Pitfalls & Gaps (consciously accepted)
