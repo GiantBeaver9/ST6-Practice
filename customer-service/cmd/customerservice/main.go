@@ -26,6 +26,9 @@ func main() {
 	log.SetPrefix("[customer-service] ")
 
 	addr := env("CS_ADDR", ":8080")
+	if p := os.Getenv("PORT"); p != "" { // Railway (and most PaaS) inject PORT
+		addr = ":" + p
+	}
 	storeKind := env("STORE", "memory")
 	dsn := env("DATABASE_URL", "")
 	ehURL := env("EVENT_HANDLER_URL", "http://localhost:8090")
