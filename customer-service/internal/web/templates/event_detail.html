@@ -2,42 +2,83 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Event detail</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Event {{.Event.ID}} — Webhook Delivery</title>
+  {{template "styles" .}}
 </head>
 <body>
-  <h1>Event {{.Event.ID}}</h1>
-  <p><a href="/events">Back to history</a></p>
+  <nav class="nav">
+    <div class="nav-inner">
+      <div class="brand">
+        <span class="logo">◆</span>
+        <span>Webhook Delivery</span>
+      </div>
+      <div class="nav-links">
+        <span class="who">Customer <strong>{{.Event.CustomerID}}</strong></span>
+        <a class="btn btn-secondary btn-sm" href="/events">Back to history</a>
+      </div>
+    </div>
+  </nav>
 
-  <ul>
-    <li>Customer: {{.Event.CustomerID}}</li>
-    <li>Type: {{.Event.EventType}}</li>
-    <li>Status: {{.Event.Status}}</li>
-    <li>Created: {{.Event.CreatedAt}}</li>
-    <li>Outstanding reason: {{if .OutstandingReason}}{{.OutstandingReason}}{{else}}(none){{end}}</li>
-  </ul>
+  <main>
+    <div class="page-head">
+      <h1>Event {{.Event.ID}}</h1>
+      <p class="sub">Delivery drill-down.</p>
+    </div>
 
-  <h2>Attempts</h2>
-  <table border="1" cellpadding="4" cellspacing="0">
-    <tr>
-      <th>#</th>
-      <th>Success</th>
-      <th>Status code</th>
-      <th>Response</th>
-      <th>Error</th>
-      <th>At</th>
-    </tr>
-    {{range .Attempts}}
-    <tr>
-      <td>{{.AttemptNo}}</td>
-      <td>{{if .Success}}yes{{else}}no{{end}}</td>
-      <td>{{.StatusCode}}</td>
-      <td>{{.ResponseSnippet}}</td>
-      <td>{{.Error}}</td>
-      <td>{{.At}}</td>
-    </tr>
-    {{else}}
-    <tr><td colspan="6">No attempts yet.</td></tr>
-    {{end}}
-  </table>
+    <section class="card">
+      <div class="card-head">
+        <h2>Overview</h2>
+      </div>
+      <div class="card-body">
+        <dl class="detail-grid">
+          <dt>Customer</dt>
+          <dd>{{.Event.CustomerID}}</dd>
+          <dt>Type</dt>
+          <dd class="mono">{{.Event.EventType}}</dd>
+          <dt>Status</dt>
+          <dd>{{template "statusBadge" .Event.Status}}</dd>
+          <dt>Created</dt>
+          <dd class="muted">{{.Event.CreatedAt}}</dd>
+          <dt>Outstanding reason</dt>
+          <dd>{{if .OutstandingReason}}<span class="badge badge-amber">{{.OutstandingReason}}</span>{{else}}<span class="muted">(none)</span>{{end}}</dd>
+        </dl>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Attempts</h2>
+      </div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Success</th>
+              <th>Status code</th>
+              <th>Response</th>
+              <th>Error</th>
+              <th>At</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Attempts}}
+            <tr>
+              <td>{{.AttemptNo}}</td>
+              <td>{{if .Success}}<span class="badge badge-green">yes</span>{{else}}<span class="badge badge-red">no</span>{{end}}</td>
+              <td class="mono">{{.StatusCode}}</td>
+              <td>{{if .ResponseSnippet}}{{.ResponseSnippet}}{{else}}<span class="muted">—</span>{{end}}</td>
+              <td>{{if .Error}}<span class="badge badge-red plain">{{.Error}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+              <td class="nowrap muted">{{.At}}</td>
+            </tr>
+            {{else}}
+            <tr><td colspan="6"><div class="empty">No attempts yet.</div></td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
 </body>
 </html>

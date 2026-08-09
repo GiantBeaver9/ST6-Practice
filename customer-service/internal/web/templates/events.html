@@ -2,35 +2,62 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Event history</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Event history — Webhook Delivery</title>
+  {{template "styles" .}}
 </head>
 <body>
-  <h1>Event history — {{.CustomerID}}</h1>
-  <p><a href="/">Back to dashboard</a></p>
+  <nav class="nav">
+    <div class="nav-inner">
+      <div class="brand">
+        <span class="logo">◆</span>
+        <span>Webhook Delivery</span>
+      </div>
+      <div class="nav-links">
+        <span class="who">Signed in as <strong>{{.CustomerID}}</strong></span>
+        <a class="btn btn-secondary btn-sm" href="/">Back to dashboard</a>
+      </div>
+    </div>
+  </nav>
 
-  <table border="1" cellpadding="4" cellspacing="0">
-    <tr>
-      <th>ID</th>
-      <th>Event type</th>
-      <th>Status</th>
-      <th>Created</th>
-      <th>Attempts</th>
-      <th>Last status</th>
-      <th>Last error</th>
-    </tr>
-    {{range .Events}}
-    <tr>
-      <td><a href="/events/{{.ID}}">{{.ID}}</a></td>
-      <td>{{.EventType}}</td>
-      <td>{{.Status}}</td>
-      <td>{{.CreatedAt}}</td>
-      <td>{{.AttemptCount}}</td>
-      <td>{{.LastStatusCode}}</td>
-      <td>{{.LastError}}</td>
-    </tr>
-    {{else}}
-    <tr><td colspan="7">No events yet.</td></tr>
-    {{end}}
-  </table>
+  <main>
+    <div class="page-head">
+      <h1>Event history</h1>
+      <p class="sub">Delivery outcomes for <strong>{{.CustomerID}}</strong>.</p>
+    </div>
+
+    <section class="card">
+      <div class="table-wrap">
+        <table class="data">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Event type</th>
+              <th>Status</th>
+              <th>Created</th>
+              <th>Attempts</th>
+              <th>Last status</th>
+              <th>Last error</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Events}}
+            <tr>
+              <td class="mono nowrap"><a href="/events/{{.ID}}">{{.ID}}</a></td>
+              <td class="mono nowrap">{{.EventType}}</td>
+              <td>{{template "statusBadge" .Status}}</td>
+              <td class="nowrap muted">{{.CreatedAt}}</td>
+              <td>{{.AttemptCount}}</td>
+              <td class="mono">{{.LastStatusCode}}</td>
+              <td>{{if .LastError}}<span class="badge badge-red plain">{{.LastError}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+            </tr>
+            {{else}}
+            <tr><td colspan="7"><div class="empty">No events yet.</div></td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
 </body>
 </html>

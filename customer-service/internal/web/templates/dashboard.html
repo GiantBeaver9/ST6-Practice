@@ -2,61 +2,111 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard — Webhook Delivery</title>
+  {{template "styles" .}}
 </head>
 <body>
-  <h1>Dashboard — {{.CustomerID}}</h1>
-  <p>
-    <a href="/events">Event history</a>
-    &nbsp;|&nbsp;
-    <form style="display:inline" method="post" action="/logout">
-      <button type="submit">Log out</button>
-    </form>
-  </p>
-
-  <h2>Endpoint matrix</h2>
-  <table border="1" cellpadding="4" cellspacing="0">
-    <tr>
-      <th>Event type</th>
-      <th>Subscribed</th>
-      <th>URL</th>
-      <th>Deliver</th>
-      <th>Status</th>
-      <th>Update</th>
-      <th></th>
-    </tr>
-    {{range .Rows}}
-    <tr>
-      <td>{{.EventType}}</td>
-      <td>{{if .Subscribed}}yes{{else}}no{{end}}</td>
-      <td>{{.URL}}</td>
-      <td>{{if .Deliver}}on{{else}}<strong>OFF</strong>{{end}}</td>
-      <td>{{if .DisabledReason}}<span style="color:red">{{.DisabledReason}}</span>{{end}}</td>
-      <td>
-        <form method="post" action="/endpoints">
-          <input type="hidden" name="event_type" value="{{.EventType}}">
-          <label><input type="checkbox" name="subscribed" value="true" {{if .Subscribed}}checked{{end}}> subscribed</label>
-          <input type="text" name="url" value="{{.URL}}" placeholder="https://example.com/hook" size="30">
-          <label><input type="checkbox" name="deliver" value="true" {{if .Deliver}}checked{{end}}> deliver</label>
-          <button type="submit">Save</button>
+  <nav class="nav">
+    <div class="nav-inner">
+      <div class="brand">
+        <span class="logo">◆</span>
+        <span>Webhook Delivery</span>
+      </div>
+      <div class="nav-links">
+        <span class="who">Signed in as <strong>{{.CustomerID}}</strong></span>
+        <a class="btn btn-secondary btn-sm" href="/events">Event history</a>
+        <form class="inline-form" method="post" action="/logout">
+          <button type="submit" class="btn btn-secondary btn-sm">Log out</button>
         </form>
-      </td>
-      <td>
-        <form method="post" action="/endpoints/{{.EventType}}/toggle">
-          <button type="submit">{{if .Deliver}}Turn off{{else}}Turn on{{end}}</button>
-        </form>
-      </td>
-    </tr>
-    {{end}}
-  </table>
+      </div>
+    </div>
+  </nav>
 
-  <h2>Publish (demo helper)</h2>
-  <form method="post" action="/publish">
-    <select name="event_type">
-      {{range .EventTypeOptions}}<option value="{{.}}">{{.}}</option>{{end}}
-    </select>
-    <input type="text" name="payload" placeholder='{"any":"json"}' size="40">
-    <button type="submit">Publish</button>
-  </form>
+  <main>
+    <div class="page-head">
+      <h1>Dashboard</h1>
+      <p class="sub">Configure delivery endpoints for <strong>{{.CustomerID}}</strong>.</p>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Endpoint matrix</h2>
+        <p class="hint">One row per event type. Set a destination URL and toggle delivery on or off.</p>
+      </div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead>
+            <tr>
+              <th>Event type</th>
+              <th>Subscribed</th>
+              <th>URL</th>
+              <th>Deliver</th>
+              <th>Status</th>
+              <th>Update</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Rows}}
+            <tr>
+              <td class="mono nowrap">{{.EventType}}</td>
+              <td>
+                {{if .Subscribed}}<span class="badge badge-green">yes</span>{{else}}<span class="badge">no</span>{{end}}
+              </td>
+              <td class="mono">{{if .URL}}{{.URL}}{{else}}<span class="muted">—</span>{{end}}</td>
+              <td>
+                {{if .Deliver}}<span class="badge badge-green">on</span>{{else}}<span class="badge badge-red">OFF</span>{{end}}
+              </td>
+              <td>
+                {{if .DisabledReason}}<span class="badge badge-red">{{.DisabledReason}}</span>{{else}}<span class="muted">—</span>{{end}}
+              </td>
+              <td>
+                <form method="post" action="/endpoints">
+                  <input type="hidden" name="event_type" value="{{.EventType}}">
+                  <div class="edit-row">
+                    <label class="check"><input type="checkbox" name="subscribed" value="true" {{if .Subscribed}}checked{{end}}> subscribed</label>
+                    <input type="text" name="url" value="{{.URL}}" placeholder="https://example.com/hook">
+                    <label class="check"><input type="checkbox" name="deliver" value="true" {{if .Deliver}}checked{{end}}> deliver</label>
+                    <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                  </div>
+                </form>
+              </td>
+              <td class="nowrap">
+                <form method="post" action="/endpoints/{{.EventType}}/toggle">
+                  <button type="submit" class="btn btn-secondary btn-sm">{{if .Deliver}}Turn off{{else}}Turn on{{end}}</button>
+                </form>
+              </td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Publish</h2>
+        <p class="hint">Demo helper — send a test event of the selected type.</p>
+      </div>
+      <div class="card-body">
+        <form method="post" action="/publish">
+          <div class="publish-bar">
+            <label class="field">
+              <span class="lbl">Event type</span>
+              <select name="event_type">
+                {{range .EventTypeOptions}}<option value="{{.}}">{{.}}</option>{{end}}
+              </select>
+            </label>
+            <label class="field" style="flex:2 1 260px">
+              <span class="lbl">Payload</span>
+              <input type="text" name="payload" placeholder='{"any":"json"}'>
+            </label>
+            <button type="submit" class="btn btn-primary">Publish</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
 </body>
 </html>

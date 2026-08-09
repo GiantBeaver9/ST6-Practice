@@ -2,24 +2,41 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Log in</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in — Webhook Delivery</title>
+  {{template "styles" .}}
 </head>
 <body>
-  <h1>Customer Login</h1>
-  {{if .Error}}<p style="color:red">{{.Error}}</p>{{end}}
-  <form method="post" action="/login">
-    <p>
-      <label>Customer ID
-        <input type="text" name="customer_id" value="{{.CustomerID}}" required autofocus>
-      </label>
-    </p>
-    <p>
-      <label>Password
-        <input type="password" name="password" required>
-      </label>
-    </p>
-    <button type="submit">Log in</button>
-  </form>
-  <p><small>New customer IDs are self-registered on first login (if enabled).</small></p>
+  <div class="auth-wrap">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="logo">◆</span>
+        <span>Webhook Delivery</span>
+      </div>
+      <h1>Customer Login</h1>
+      <p class="sub">Sign in to manage your delivery endpoints.</p>
+
+      {{if .Error}}
+      <div class="alert-error" role="alert">
+        <span aria-hidden="true">⚠</span>
+        <span>{{.Error}}</span>
+      </div>
+      {{end}}
+
+      <form method="post" action="/login">
+        <label class="field">
+          <span class="lbl">Customer ID</span>
+          <input type="text" name="customer_id" value="{{.CustomerID}}" required autofocus>
+        </label>
+        <label class="field">
+          <span class="lbl">Password</span>
+          <input type="password" name="password" required>
+        </label>
+        <button type="submit" class="btn btn-primary">Log in</button>
+      </form>
+
+      <p class="auth-foot">New customer IDs are self-registered on first login (if enabled).</p>
+    </div>
+  </div>
 </body>
 </html>
