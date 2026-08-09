@@ -405,6 +405,26 @@
 </style>
 {{end}}
 
+{{define "nav"}}
+<nav class="nav">
+  <div class="nav-inner">
+    <div class="brand">
+      <span class="logo">◆</span>
+      <span>Webhook Delivery</span>
+    </div>
+    <div class="nav-links">
+      <a class="btn btn-secondary btn-sm" href="/">Dashboard</a>
+      <a class="btn btn-secondary btn-sm" href="/events">Event history</a>
+      <a class="btn btn-secondary btn-sm" href="/test">Delivery test</a>
+      <span class="who">Signed in as <strong>{{.}}</strong></span>
+      <form class="inline-form" method="post" action="/logout">
+        <button type="submit" class="btn btn-secondary btn-sm">Log out</button>
+      </form>
+    </div>
+  </div>
+</nav>
+{{end}}
+
 {{define "statusBadge"}}
 {{- if eq . "delivered"}}<span class="badge badge-green">{{.}}</span>
 {{- else if or (eq . "suspended") (eq . "failed") (eq . "dead")}}<span class="badge badge-red">{{.}}</span>

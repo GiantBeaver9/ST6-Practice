@@ -276,6 +276,144 @@ func TestEventsListRendersRowsFromStub(t *testing.T) {
 	}
 }
 
+// TestTestPageRendersStartFormAndEventTypes pins that GET /test renders the
+// delivery-test page with the Start button and an <option> for every
+// model.EventTypes entry.
+func TestTestPageRendersStartFormAndEventTypes(t *testing.T) {
+	eh := newEHStub(t)
+	srv, _ := testServer(t, eh.URL, true)
+	h := srv.Handler()
+	cookie := loginCookie(t, h, "acme", "s3cret")
+
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /test: want 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Start test") {
+		t.Error("delivery-test page missing the Start test button")
+	}
+	if !strings.Contains(body, `action="/test/start"`) && !strings.Contains(body, "/test/start") {
+		t.Error("delivery-test page missing a reference to /test/start")
+	}
+	for _, et := range model.EventTypes {
+		if !strings.Contains(body, et) {
+			t.Errorf("delivery-test page missing event type %q", et)
+		}
+	}
+}
+
+// TestTestStatusAggregatesByStatus pins that GET /api/test/status returns
+// valid JSON aggregating the stubbed history (one delivered, one suspended) by
+// status, with a total and recent rows.
+func TestTestStatusAggregatesByStatus(t *testing.T) {
+	eh := newEHStub(t)
+	srv, _ := testServer(t, eh.URL, true)
+	h := srv.Handler()
+	cookie := loginCookie(t, h, "acme", "s3cret")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/test/status", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/test/status: want 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Errorf("want application/json content type, got %q", ct)
+	}
+
+	var got struct {
+		Total     int `json:"total"`
+		Delivered int `json:"delivered"`
+		Pending   int `json:"pending"`
+		Suspended int `json:"suspended"`
+		Filtered  int `json:"filtered"`
+		Other     int `json:"other"`
+		Recent    []struct {
+			ID             string `json:"id"`
+			EventType      string `json:"event_type"`
+			Status         string `json:"status"`
+			AttemptCount   int    `json:"attempt_count"`
+			LastStatusCode int    `json:"last_status_code"`
+		} `json:"recent"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode status JSON: %v", err)
+	}
+	if got.Total != 2 || got.Delivered != 1 || got.Suspended != 1 {
+		t.Errorf("unexpected aggregation: %+v", got)
+	}
+	if got.Pending != 0 || got.Filtered != 0 || got.Other != 0 {
+		t.Errorf("unexpected non-zero buckets: %+v", got)
+	}
+	if len(got.Recent) != 2 {
+		t.Fatalf("want 2 recent rows, got %d", len(got.Recent))
+	}
+	if got.Recent[0].ID != "evt-1" || got.Recent[0].Status != "delivered" {
+		t.Errorf("unexpected first recent row: %+v", got.Recent[0])
+	}
+}
+
+// TestTestStartReturnsStartedCount pins that POST /test/start returns 200 with
+// JSON echoing the started count (clamped) and event type, dispatching the
+// burst in the background.
+func TestTestStartReturnsStartedCount(t *testing.T) {
+	eh := newEHStub(t)
+	srv, _ := testServer(t, eh.URL, true)
+	h := srv.Handler()
+	cookie := loginCookie(t, h, "acme", "s3cret")
+
+	form := url.Values{"event_type": {"order.created"}, "count": {"3"}}
+	req := httptest.NewRequest(http.MethodPost, "/test/start", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /test/start: want 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Started   int    `json:"started"`
+		EventType string `json:"event_type"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode start JSON: %v", err)
+	}
+	if got.Started != 3 {
+		t.Errorf("want started=3, got %d", got.Started)
+	}
+	if got.EventType != "order.created" {
+		t.Errorf("want event_type=order.created, got %q", got.EventType)
+	}
+}
+
+// TestTestStartRejectsInvalidEventType pins that POST /test/start with an
+// unknown event type is a 400 and starts nothing.
+func TestTestStartRejectsInvalidEventType(t *testing.T) {
+	eh := newEHStub(t)
+	srv, _ := testServer(t, eh.URL, true)
+	h := srv.Handler()
+	cookie := loginCookie(t, h, "acme", "s3cret")
+
+	form := url.Values{"event_type": {"not.a.type"}, "count": {"3"}}
+	req := httptest.NewRequest(http.MethodPost, "/test/start", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /test/start invalid type: want 400, got %d", rec.Code)
+	}
+}
+
 // --- negative ---
 
 // TestUnauthenticatedDashboardRedirectsToLogin pins the auth middleware

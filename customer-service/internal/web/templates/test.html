@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delivery test — Webhook Delivery</title>
+  {{template "styles" .}}
+  <style>
+    .counters {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 640px) {
+      .counters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .counter {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+    }
+    .counter .n {
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.1;
+    }
+    .counter .k {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .counter.c-delivered .n { color: var(--green-fg); }
+    .counter.c-suspended .n { color: var(--red-fg); }
+    .counter.c-pending .n { color: var(--amber-fg); }
+    .counter.c-filtered .n { color: var(--accent); }
+
+    .progress {
+      height: 10px;
+      background: var(--neutral-bg);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    .progress .bar {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width .3s ease;
+    }
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 18px;
+    }
+    .monitor-state {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+  </style>
+</head>
+<body>
+  {{template "nav" .CustomerID}}
+
+  <main>
+    <div class="page-head">
+      <h1>Delivery test</h1>
+      <p class="sub">Fire a burst of test events for <strong>{{.CustomerID}}</strong> and watch them flow through delivery.</p>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Start a test burst</h2>
+        <p class="hint">The selected event type needs a <strong>subscribed</strong> and <strong>deliver</strong>-enabled endpoint configured on the Dashboard for deliveries to land. Point the URL at the mock receiver's <code class="mono">/ok</code>, <code class="mono">/err</code>, <code class="mono">/flaky</code>, or <code class="mono">/slow</code> path to shape the outcome.</p>
+      </div>
+      <div class="card-body">
+        <form id="test-form" class="publish-bar">
+          <label class="field">
+            <span class="lbl">Event type</span>
+            <select name="event_type" id="event_type">
+              {{range .EventTypeOptions}}<option value="{{.}}">{{.}}</option>{{end}}
+            </select>
+          </label>
+          <label class="field">
+            <span class="lbl">Count</span>
+            <input type="text" inputmode="numeric" name="count" id="count" value="25">
+          </label>
+          <button type="submit" class="btn btn-primary" id="start-btn">Start test</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Live monitor</h2>
+        <p class="hint monitor-state">
+          <span id="state-badge" class="badge">idle</span>
+          <span id="state-note" class="muted"></span>
+        </p>
+      </div>
+      <div class="card-body">
+        <div class="counters">
+          <div class="counter c-total"><div class="n" id="c-total">0</div><div class="k">Total</div></div>
+          <div class="counter c-delivered"><div class="n" id="c-delivered">0</div><div class="k">Delivered</div></div>
+          <div class="counter c-pending"><div class="n" id="c-pending">0</div><div class="k">Pending</div></div>
+          <div class="counter c-suspended"><div class="n" id="c-suspended">0</div><div class="k">Suspended</div></div>
+          <div class="counter c-filtered"><div class="n" id="c-filtered">0</div><div class="k">Filtered</div></div>
+        </div>
+
+        <div class="progress"><div class="bar" id="progress-bar"></div></div>
+        <div class="progress-meta">
+          <span id="progress-label">0 of 0 settled</span>
+          <span id="progress-pct">0%</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Event type</th>
+                <th>Status</th>
+                <th>Attempts</th>
+                <th>Last status</th>
+              </tr>
+            </thead>
+            <tbody id="recent-body">
+              <tr><td colspan="5"><div class="empty">No events yet.</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var POLL_MS = 1500;
+      var SAFETY_CAP_MS = 120000; // ~2 min safety stop
+      var pollTimer = null;
+      var polling = false;
+      var pollStart = 0;
+
+      function $(id) { return document.getElementById(id); }
+
+      function setText(id, v) { $(id).textContent = String(v); }
+
+      function esc(s) {
+        var d = document.createElement("div");
+        d.textContent = s == null ? "" : String(s);
+        return d.innerHTML;
+      }
+
+      function badgeClass(status) {
+        if (status === "delivered") return "badge badge-green";
+        if (status === "suspended" || status === "failed" || status === "dead") return "badge badge-red";
+        if (status === "pending" || status === "retrying" || status === "outstanding") return "badge badge-amber";
+        return "badge badge-accent";
+      }
+
+      function renderRecent(recent) {
+        var body = $("recent-body");
+        if (!recent || recent.length === 0) {
+          body.innerHTML = '<tr><td colspan="5"><div class="empty">No events yet.</div></td></tr>';
+          return;
+        }
+        var html = "";
+        for (var i = 0; i < recent.length; i++) {
+          var r = recent[i];
+          html +=
+            '<tr>' +
+            '<td class="mono nowrap">' + esc(r.id) + '</td>' +
+            '<td class="mono nowrap">' + esc(r.event_type) + '</td>' +
+            '<td><span class="' + badgeClass(r.status) + '">' + esc(r.status) + '</span></td>' +
+            '<td>' + esc(r.attempt_count) + '</td>' +
+            '<td class="mono">' + esc(r.last_status_code) + '</td>' +
+            '</tr>';
+        }
+        body.innerHTML = html;
+      }
+
+      function setState(kind, note) {
+        var b = $("state-badge");
+        b.textContent = kind;
+        if (kind === "running") b.className = "badge badge-amber";
+        else if (kind === "done") b.className = "badge badge-green";
+        else if (kind === "error") b.className = "badge badge-red";
+        else b.className = "badge";
+        $("state-note").textContent = note || "";
+      }
+
+      function applyStatus(s) {
+        var total = s.total || 0;
+        var delivered = s.delivered || 0;
+        var pending = s.pending || 0;
+        var suspended = s.suspended || 0;
+        var filtered = s.filtered || 0;
+
+        setText("c-total", total);
+        setText("c-delivered", delivered);
+        setText("c-pending", pending);
+        setText("c-suspended", suspended);
+        setText("c-filtered", filtered);
+
+        var settled = delivered + suspended + filtered;
+        var pct = total > 0 ? Math.round((settled / total) * 100) : 0;
+        $("progress-bar").style.width = pct + "%";
+        setText("progress-label", settled + " of " + total + " settled");
+        setText("progress-pct", pct + "%");
+
+        return { total: total, pending: pending };
+      }
+
+      function stopPolling() {
+        polling = false;
+        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      }
+
+      function tick() {
+        fetch("/api/test/status", { headers: { "Accept": "application/json" } })
+          .then(function (res) {
+            if (!res.ok) throw new Error("status " + res.status);
+            return res.json();
+          })
+          .then(function (s) {
+            var v = applyStatus(s);
+            renderRecent(s.recent);
+            if (!polling) return;
+
+            var drained = v.pending === 0 && v.total > 0;
+            var capped = pollStart > 0 && (Date.now() - pollStart) > SAFETY_CAP_MS;
+
+            if (drained) { stopPolling(); setState("done", "Batch drained — no pending events."); return; }
+            if (capped) { stopPolling(); setState("done", "Stopped after safety cap (~2 min)."); return; }
+            pollTimer = setTimeout(tick, POLL_MS);
+          })
+          .catch(function (err) {
+            if (polling) {
+              setState("error", "Status error: " + err.message + " — retrying.");
+              pollTimer = setTimeout(tick, POLL_MS);
+            }
+          });
+      }
+
+      function startPolling() {
+        stopPolling();
+        polling = true;
+        pollStart = Date.now();
+        tick();
+      }
+
+      $("test-form").addEventListener("submit", function (e) {
+        e.preventDefault();
+        var btn = $("start-btn");
+        var body = new URLSearchParams();
+        body.set("event_type", $("event_type").value);
+        body.set("count", $("count").value);
+
+        btn.disabled = true;
+        setState("running", "Starting…");
+
+        fetch("/test/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: body.toString()
+        })
+          .then(function (res) {
+            if (!res.ok) throw new Error("start " + res.status);
+            return res.json();
+          })
+          .then(function (r) {
+            setState("running", "Started " + r.started + " × " + r.event_type + " — monitoring…");
+            startPolling();
+          })
+          .catch(function (err) {
+            setState("error", "Could not start: " + err.message);
+          })
+          .finally(function () {
+            btn.disabled = false;
+          });
+      });
+
+      // Poll once on load so an already-running/finished batch is visible.
+      fetch("/api/test/status", { headers: { "Accept": "application/json" } })
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (s) {
+          if (!s) return;
+          var v = applyStatus(s);
+          renderRecent(s.recent);
+          if (v.pending > 0) {
+            setState("running", "Batch in progress — monitoring…");
+            startPolling();
+          } else if (v.total > 0) {
+            setState("done", "No pending events.");
+          }
+        })
+        .catch(function () { /* stay idle */ });
+    })();
+  </script>
+</body>
+</html>

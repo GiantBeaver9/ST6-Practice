@@ -7,18 +7,7 @@
   {{template "styles" .}}
 </head>
 <body>
-  <nav class="nav">
-    <div class="nav-inner">
-      <div class="brand">
-        <span class="logo">◆</span>
-        <span>Webhook Delivery</span>
-      </div>
-      <div class="nav-links">
-        <span class="who">Customer <strong>{{.Event.CustomerID}}</strong></span>
-        <a class="btn btn-secondary btn-sm" href="/events">Back to history</a>
-      </div>
-    </div>
-  </nav>
+  {{template "nav" .Event.CustomerID}}
 
   <main>
     <div class="page-head">

@@ -7,21 +7,7 @@
   {{template "styles" .}}
 </head>
 <body>
-  <nav class="nav">
-    <div class="nav-inner">
-      <div class="brand">
-        <span class="logo">◆</span>
-        <span>Webhook Delivery</span>
-      </div>
-      <div class="nav-links">
-        <span class="who">Signed in as <strong>{{.CustomerID}}</strong></span>
-        <a class="btn btn-secondary btn-sm" href="/events">Event history</a>
-        <form class="inline-form" method="post" action="/logout">
-          <button type="submit" class="btn btn-secondary btn-sm">Log out</button>
-        </form>
-      </div>
-    </div>
-  </nav>
+  {{template "nav" .CustomerID}}
 
   <main>
     <div class="page-head">

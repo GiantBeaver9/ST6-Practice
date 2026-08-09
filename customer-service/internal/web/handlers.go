@@ -1,9 +1,14 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/giantbeaver9/st6-practice/customer-service/internal/auth"
 	"github.com/giantbeaver9/st6-practice/customer-service/internal/model"
@@ -296,6 +301,169 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(w, r, "/events", http.StatusSeeOther)
+}
+
+// testData is the template data for templates/test.html: the logged-in
+// customer and the event-type options for the burst form.
+type testData struct {
+	CustomerID       string
+	EventTypeOptions []string
+}
+
+// handleTestPage renders the delivery-test page — a form to fire a burst of
+// test events plus a live monitor that polls GET /api/test/status
+// (GET /test).
+func (s *Server) handleTestPage(w http.ResponseWriter, r *http.Request) {
+	customerID := customerIDFromContext(r.Context())
+	s.render(w, "test.html", testData{
+		CustomerID:       customerID,
+		EventTypeOptions: model.EventTypes,
+	})
+}
+
+// testStartTimeout bounds the detached burst goroutine so a wedged
+// event-handler can never keep it running forever.
+const testStartTimeout = 2 * time.Minute
+
+// testStartConcurrency caps how many publishes are in flight at once so a
+// large burst does not open hundreds of sockets simultaneously.
+const testStartConcurrency = 8
+
+// handleTestStart fires a burst of count test events for the logged-in
+// customer of the requested event type, then returns immediately
+// (POST /test/start). The publishes run in a detached background goroutine on
+// a bounded-timeout context — NOT the request context — so the burst keeps
+// running after this response returns; concurrency is bounded by a semaphore.
+// Responds 200 with JSON {"started":<count>,"event_type":"..."}.
+func (s *Server) handleTestStart(w http.ResponseWriter, r *http.Request) {
+	customerID := customerIDFromContext(r.Context())
+
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+
+	eventType := r.FormValue("event_type")
+	if !model.ValidEventType(eventType) {
+		http.Error(w, "invalid event_type", http.StatusBadRequest)
+		return
+	}
+
+	// count clamps to 1..500 with a default of 25 when absent or unparseable.
+	count := 25
+	if raw := strings.TrimSpace(r.FormValue("count")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			count = n
+		}
+	}
+	if count < 1 {
+		count = 1
+	}
+	if count > 500 {
+		count = 500
+	}
+
+	// Detach from the request context so the burst survives the HTTP response.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), testStartTimeout)
+		defer cancel()
+
+		sem := make(chan struct{}, testStartConcurrency)
+		var wg sync.WaitGroup
+		for i := 0; i < count; i++ {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(seq int) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				payload := json.RawMessage(fmt.Sprintf(`{"seq":%d,"test":true}`, seq))
+				_ = s.eh.Publish(ctx, customerID, eventType, payload)
+			}(i)
+		}
+		wg.Wait()
+	}()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"started":    count,
+		"event_type": eventType,
+	})
+}
+
+// testStatusRecent is one compact row of the live monitor's recent-events list
+// returned by GET /api/test/status.
+type testStatusRecent struct {
+	ID             string `json:"id"`
+	EventType      string `json:"event_type"`
+	Status         string `json:"status"`
+	AttemptCount   int    `json:"attempt_count"`
+	LastStatusCode int    `json:"last_status_code"`
+}
+
+// testStatusRecentLimit caps how many newest events the live monitor returns.
+const testStatusRecentLimit = 15
+
+// handleTestStatus aggregates the customer's current event history by status
+// for the live monitor (GET /api/test/status). It returns per-status counts, a
+// total, and up to ~15 newest rows as JSON. On an event-handler error it
+// returns 502 with {"error":"..."}.
+func (s *Server) handleTestStatus(w http.ResponseWriter, r *http.Request) {
+	customerID := customerIDFromContext(r.Context())
+
+	rows, err := s.eh.ListEvents(r.Context(), customerID)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+
+	var delivered, pending, suspended, filtered, other int
+	for _, row := range rows {
+		switch row.Status {
+		case "delivered":
+			delivered++
+		case "pending":
+			pending++
+		case "suspended":
+			suspended++
+		case "filtered":
+			filtered++
+		default:
+			other++
+		}
+	}
+
+	// ListEvents returns newest first (CONTRACT.md §B.2), so the head of the
+	// slice is already the newest rows.
+	recent := make([]testStatusRecent, 0, testStatusRecentLimit)
+	for _, row := range rows {
+		if len(recent) >= testStatusRecentLimit {
+			break
+		}
+		recent = append(recent, testStatusRecent{
+			ID:             row.ID,
+			EventType:      row.EventType,
+			Status:         row.Status,
+			AttemptCount:   row.AttemptCount,
+			LastStatusCode: row.LastStatusCode,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total":     len(rows),
+		"delivered": delivered,
+		"pending":   pending,
+		"suspended": suspended,
+		"filtered":  filtered,
+		"other":     other,
+		"recent":    recent,
+	})
+}
+
+// writeJSON writes v as an application/json response with the given status
+// code, matching the small-handler conventions in this file.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 // formChecked reports whether an HTML checkbox field named key was checked

@@ -68,6 +68,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /events/{id}", s.requireAuth(s.handleEventDetail))
 	mux.HandleFunc("POST /publish", s.requireAuth(s.handlePublish))
 
+	mux.HandleFunc("GET /test", s.requireAuth(s.handleTestPage))
+	mux.HandleFunc("POST /test/start", s.requireAuth(s.handleTestStart))
+	mux.HandleFunc("GET /api/test/status", s.requireAuth(s.handleTestStatus))
+
 	return mux
 }
 
