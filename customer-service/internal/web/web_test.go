@@ -307,7 +307,7 @@ func TestTestPageRendersStartFormAndEventTypes(t *testing.T) {
 	}
 }
 
-// TestTestStatusAggregatesByStatus pins that GET /api/test/status returns
+// TestTestStatusAggregatesByStatus pins that GET /test/status returns
 // valid JSON aggregating the stubbed history (one delivered, one suspended) by
 // status, with a total and recent rows.
 func TestTestStatusAggregatesByStatus(t *testing.T) {
@@ -316,13 +316,13 @@ func TestTestStatusAggregatesByStatus(t *testing.T) {
 	h := srv.Handler()
 	cookie := loginCookie(t, h, "acme", "s3cret")
 
-	req := httptest.NewRequest(http.MethodGet, "/api/test/status", nil)
+	req := httptest.NewRequest(http.MethodGet, "/test/status", nil)
 	req.AddCookie(cookie)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/test/status: want 200, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("GET /test/status: want 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
 		t.Errorf("want application/json content type, got %q", ct)

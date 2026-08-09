@@ -70,7 +70,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /test", s.requireAuth(s.handleTestPage))
 	mux.HandleFunc("POST /test/start", s.requireAuth(s.handleTestStart))
-	mux.HandleFunc("GET /api/test/status", s.requireAuth(s.handleTestStatus))
+	mux.HandleFunc("GET /test/status", s.requireAuth(s.handleTestStatus))
 
 	return mux
 }

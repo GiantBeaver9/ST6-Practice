@@ -311,7 +311,7 @@ type testData struct {
 }
 
 // handleTestPage renders the delivery-test page — a form to fire a burst of
-// test events plus a live monitor that polls GET /api/test/status
+// test events plus a live monitor that polls GET /test/status
 // (GET /test).
 func (s *Server) handleTestPage(w http.ResponseWriter, r *http.Request) {
 	customerID := customerIDFromContext(r.Context())
@@ -390,7 +390,7 @@ func (s *Server) handleTestStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // testStatusRecent is one compact row of the live monitor's recent-events list
-// returned by GET /api/test/status.
+// returned by GET /test/status.
 type testStatusRecent struct {
 	ID             string `json:"id"`
 	EventType      string `json:"event_type"`
@@ -403,7 +403,7 @@ type testStatusRecent struct {
 const testStatusRecentLimit = 15
 
 // handleTestStatus aggregates the customer's current event history by status
-// for the live monitor (GET /api/test/status). It returns per-status counts, a
+// for the live monitor (GET /test/status). It returns per-status counts, a
 // total, and up to ~15 newest rows as JSON. On an event-handler error it
 // returns 502 with {"error":"..."}.
 func (s *Server) handleTestStatus(w http.ResponseWriter, r *http.Request) {

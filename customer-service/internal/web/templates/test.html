@@ -228,7 +228,7 @@
       }
 
       function tick() {
-        fetch("/api/test/status", { headers: { "Accept": "application/json" } })
+        fetch("/test/status", { headers: { "Accept": "application/json" } })
           .then(function (res) {
             if (!res.ok) throw new Error("status " + res.status);
             return res.json();
@@ -292,7 +292,7 @@
       });
 
       // Poll once on load so an already-running/finished batch is visible.
-      fetch("/api/test/status", { headers: { "Accept": "application/json" } })
+      fetch("/test/status", { headers: { "Accept": "application/json" } })
         .then(function (res) { return res.ok ? res.json() : null; })
         .then(function (s) {
           if (!s) return;
