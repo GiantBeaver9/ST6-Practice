@@ -111,10 +111,12 @@ type noisyStats struct {
 	Customers map[string]noisyCustomerStats `json:"customers"`
 }
 
-// noisyCustomerIDs returns the n normal customer ids cust-000..cust-(n-1),
-// zero-padded to at least 3 digits (wider if n needs more). Ported verbatim
-// from loadgen's normalCustomerIDs so the ids match a CLI seed exactly.
-func noisyCustomerIDs(n int) []string {
+// noisyCustomerIDs returns the n normal customer ids <prefix>-000..<prefix>-(n-1),
+// zero-padded to at least 3 digits (wider if n needs more). The prefix is the
+// logged-in customer id so a run's seeded population is namespaced under the
+// operator's login (e.g. "acme-000"). The zero-padding mirrors loadgen's
+// normalCustomerIDs.
+func noisyCustomerIDs(prefix string, n int) []string {
 	if n <= 0 {
 		return nil
 	}
@@ -124,7 +126,7 @@ func noisyCustomerIDs(n int) []string {
 	}
 	ids := make([]string, n)
 	for i := 0; i < n; i++ {
-		ids[i] = fmt.Sprintf("cust-%0*d", width, i)
+		ids[i] = fmt.Sprintf("%s-%0*d", prefix, width, i)
 	}
 	return ids
 }
@@ -225,12 +227,16 @@ func (s *Server) handleNoisyStart(w http.ResponseWriter, r *http.Request) {
 	normalCount := clampInt(r.FormValue("normal_count"), noisyDefaultNormCnt, 1, noisyMaxNormalCnt)
 	noisyCount := clampInt(r.FormValue("noisy_count"), noisyDefaultNoisyCnt, 1, noisyMaxNoisyCnt)
 
-	normalIDs := noisyCustomerIDs(normals)
+	// Namespace the seeded population under the logged-in customer id so a run's
+	// customers/endpoints never collide with another operator's (or the generic
+	// CLI seed's) ids.
+	customerID := customerIDFromContext(r.Context())
+	normalIDs := noisyCustomerIDs(customerID, normals)
 
 	run := &noisyRun{
 		mockBase:        mockBase,
 		normalIDs:       normalIDs,
-		noisyID:         "noisy",
+		noisyID:         customerID + "-noisy",
 		normalCount:     normalCount,
 		noisyCount:      noisyCount,
 		eventType:       eventType,

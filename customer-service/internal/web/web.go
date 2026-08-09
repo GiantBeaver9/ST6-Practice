@@ -11,6 +11,7 @@ import (
 	"embed"
 	"html/template"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +37,11 @@ type Server struct {
 	allowSelfRegister bool
 	tmpl              *template.Template
 
+	// mockBase is the default mock-receiver base URL pre-filled into the
+	// delivery-test forms (configurable via MOCK_RECEIVER_URL). Stored with any
+	// trailing slash trimmed so callers can safely append "/ok?c=…" etc.
+	mockBase string
+
 	// Noisy-neighbor fairness test state. noisyMu guards noisyRun (the single
 	// in-flight run; a new start replaces it) and the run's phase/message/result
 	// fields. The published counter on the run is atomic and updated without the
@@ -57,7 +63,7 @@ type Server struct {
 // NewServer constructs a Server, parsing the embedded templates once. A
 // malformed template set is a programmer error: NewServer panics via
 // template.Must, the same way a missing embed would fail at build time.
-func NewServer(st store.Store, c *cache.Cache, sessions *auth.Sessions, eh *EHClient, allowSelfRegister bool) *Server {
+func NewServer(st store.Store, c *cache.Cache, sessions *auth.Sessions, eh *EHClient, allowSelfRegister bool, mockBase string) *Server {
 	tmpl := template.Must(template.ParseFS(templateFS, "templates/*.html"))
 	return &Server{
 		store:             st,
@@ -65,6 +71,7 @@ func NewServer(st store.Store, c *cache.Cache, sessions *auth.Sessions, eh *EHCl
 		sessions:          sessions,
 		eh:                eh,
 		allowSelfRegister: allowSelfRegister,
+		mockBase:          strings.TrimRight(strings.TrimSpace(mockBase), "/"),
 		tmpl:              tmpl,
 		noisyHTTP:         &http.Client{Timeout: 10 * time.Second},
 		noisyPropagate:    7 * time.Second,

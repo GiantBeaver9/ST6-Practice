@@ -83,7 +83,7 @@ func testServer(t *testing.T, ehURL string, allowSelfRegister bool) (*Server, st
 	sessions := auth.NewSessions([]byte("test-secret"))
 	eh := NewEHClient(ehURL, nil)
 
-	return NewServer(st, c, sessions, eh, allowSelfRegister), st
+	return NewServer(st, c, sessions, eh, allowSelfRegister, "http://mock.example"), st
 }
 
 // loginCookie POSTs to /login with customerID/password (self-registering the
@@ -304,6 +304,133 @@ func TestTestPageRendersStartFormAndEventTypes(t *testing.T) {
 		if !strings.Contains(body, et) {
 			t.Errorf("delivery-test page missing event type %q", et)
 		}
+	}
+}
+
+// TestTestPagePrefillsMockBase pins that GET /test pre-fills the mock-receiver
+// base URL input(s) with the server default (from MOCK_RECEIVER_URL, passed to
+// NewServer), so the operator never has to paste the URL again.
+func TestTestPagePrefillsMockBase(t *testing.T) {
+	eh := newEHStub(t)
+	srv, _ := testServer(t, eh.URL, true)
+	h := srv.Handler()
+	cookie := loginCookie(t, h, "acme", "s3cret")
+
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /test: want 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	// testServer wires the default "http://mock.example".
+	if !strings.Contains(body, `value="http://mock.example"`) {
+		t.Error("delivery-test page did not pre-fill the mock-base input with the server default")
+	}
+}
+
+// TestTestStartAutoRegistersEndpoint pins the main ask: POST /test/start
+// auto-creates an ACTIVE endpoint for the logged-in customer, keyed to the
+// login name, with URL <mockBase>/<behavior-path>?c=<login>, before the burst —
+// no dashboard step. It uses the chosen behavior's mock path.
+func TestTestStartAutoRegistersEndpoint(t *testing.T) {
+	eh := newEHStub(t)
+	srv, st := testServer(t, eh.URL, true)
+	h := srv.Handler()
+	cookie := loginCookie(t, h, "acme", "s3cret")
+
+	form := url.Values{
+		"event_type": {"order.created"},
+		"behavior":   {"flaky"},
+		"count":      {"3"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/test/start", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /test/start: want 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Started   int    `json:"started"`
+		EventType string `json:"event_type"`
+		URL       string `json:"url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode start JSON: %v", err)
+	}
+	if got.Started != 3 {
+		t.Errorf("want started=3, got %d", got.Started)
+	}
+	wantURL := "http://mock.example/flaky?c=acme"
+	if got.URL != wantURL {
+		t.Errorf("want url %q, got %q", wantURL, got.URL)
+	}
+
+	eps, err := st.ListEndpoints(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("ListEndpoints: %v", err)
+	}
+	var found *model.Endpoint
+	for i := range eps {
+		if eps[i].EventType == "order.created" {
+			found = &eps[i]
+		}
+	}
+	if found == nil {
+		t.Fatal("expected an auto-registered order.created endpoint for the logged-in customer")
+	}
+	if !found.Active() {
+		t.Errorf("expected the auto-registered endpoint to be active, got %+v", found)
+	}
+	if found.URL != wantURL {
+		t.Errorf("want persisted endpoint URL %q, got %q", wantURL, found.URL)
+	}
+}
+
+// TestTestStartUsesFormMockBaseOverride pins that a mock_base supplied on the
+// single-customer form overrides the server default, and that the default
+// behavior maps to /ok.
+func TestTestStartUsesFormMockBaseOverride(t *testing.T) {
+	eh := newEHStub(t)
+	srv, st := testServer(t, eh.URL, true)
+	h := srv.Handler()
+	cookie := loginCookie(t, h, "acme", "s3cret")
+
+	form := url.Values{
+		"event_type": {"payment.failed"},
+		"mock_base":  {"https://custom.example/"}, // trailing slash trimmed
+		"count":      {"1"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/test/start", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /test/start: want 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	eps, err := st.ListEndpoints(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("ListEndpoints: %v", err)
+	}
+	var found *model.Endpoint
+	for i := range eps {
+		if eps[i].EventType == "payment.failed" {
+			found = &eps[i]
+		}
+	}
+	if found == nil {
+		t.Fatal("expected an auto-registered payment.failed endpoint")
+	}
+	if want := "https://custom.example/ok?c=acme"; found.URL != want {
+		t.Errorf("want persisted endpoint URL %q, got %q", want, found.URL)
 	}
 }
 

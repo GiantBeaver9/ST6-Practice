@@ -34,6 +34,7 @@ func main() {
 	ehURL := env("EVENT_HANDLER_URL", "http://localhost:8090")
 	secret := env("SESSION_SECRET", "dev-secret-change-me")
 	allowSelfRegister := envBool("ALLOW_SELF_REGISTER", true)
+	mockReceiverURL := env("MOCK_RECEIVER_URL", "https://steadfast-cooperation-production-ebb4.up.railway.app")
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -54,7 +55,7 @@ func main() {
 
 	sessions := auth.NewSessions([]byte(secret))
 	ehClient := web.NewEHClient(ehURL, &http.Client{Timeout: 10 * time.Second})
-	ui := web.NewServer(st, c, sessions, ehClient, allowSelfRegister).Handler()
+	ui := web.NewServer(st, c, sessions, ehClient, allowSelfRegister, mockReceiverURL).Handler()
 	api := configapi.NewHandler(c, st)
 
 	// Config API under /api/ (consumed by the event-handler); UI under / .

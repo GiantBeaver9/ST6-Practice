@@ -212,9 +212,9 @@ func TestNoisyStatusComputesPass(t *testing.T) {
 	mock := newMockReceiver(t, map[string]any{
 		"total": map[string]any{"received": 11},
 		"customers": map[string]any{
-			"cust-000": map[string]any{"received": 3, "first_unix_ms": 1000, "last_unix_ms": 1100},
-			"cust-001": map[string]any{"received": 3, "first_unix_ms": 1000, "last_unix_ms": 1100},
-			"noisy":    map[string]any{"received": 5, "first_unix_ms": 1000, "last_unix_ms": 5000},
+			"acme-000":   map[string]any{"received": 3, "first_unix_ms": 1000, "last_unix_ms": 1100},
+			"acme-001":   map[string]any{"received": 3, "first_unix_ms": 1000, "last_unix_ms": 1100},
+			"acme-noisy": map[string]any{"received": 5, "first_unix_ms": 1000, "last_unix_ms": 5000},
 		},
 	})
 	srv, h := fastNoisyServer(t)
@@ -249,16 +249,32 @@ func TestNoisyStatusComputesPass(t *testing.T) {
 	}
 
 	// Auto-seeding must have created the customers AND their endpoints so the
-	// flood is not filtered (the fix for the 0-delivery CLI run).
-	eps, err := srv.store.ListEndpoints(context.Background(), "cust-000")
+	// flood is not filtered (the fix for the 0-delivery CLI run). The seeded ids
+	// are namespaced under the logged-in customer ("acme").
+	eps, err := srv.store.ListEndpoints(context.Background(), "acme-000")
 	if err != nil {
 		t.Fatalf("ListEndpoints: %v", err)
 	}
 	if len(eps) == 0 || !eps[0].Active() {
-		t.Errorf("expected an active seeded endpoint for cust-000, got %+v", eps)
+		t.Errorf("expected an active seeded endpoint for acme-000, got %+v", eps)
 	}
-	if !strings.Contains(eps[0].URL, "/ok?c=cust-000") {
+	if !strings.Contains(eps[0].URL, "/ok?c=acme-000") {
 		t.Errorf("expected endpoint URL to point at mock /ok, got %q", eps[0].URL)
+	}
+	// The generic (non-prefixed) ids must NOT be seeded — the prefix is confined
+	// to this login's run.
+	if generic, err := srv.store.ListEndpoints(context.Background(), "cust-000"); err != nil {
+		t.Fatalf("ListEndpoints cust-000: %v", err)
+	} else if len(generic) != 0 {
+		t.Errorf("expected no endpoints for un-prefixed cust-000, got %+v", generic)
+	}
+	// The noisy customer is namespaced too.
+	nEps, err := srv.store.ListEndpoints(context.Background(), "acme-noisy")
+	if err != nil {
+		t.Fatalf("ListEndpoints acme-noisy: %v", err)
+	}
+	if len(nEps) == 0 || !nEps[0].Active() {
+		t.Errorf("expected an active seeded endpoint for acme-noisy, got %+v", nEps)
 	}
 }
 
@@ -267,9 +283,9 @@ func TestNoisyStatusComputesObserve(t *testing.T) {
 	mock := newMockReceiver(t, map[string]any{
 		"total": map[string]any{"received": 11},
 		"customers": map[string]any{
-			"cust-000": map[string]any{"received": 3, "first_unix_ms": 1000, "last_unix_ms": 5000},
-			"cust-001": map[string]any{"received": 3, "first_unix_ms": 1000, "last_unix_ms": 5000},
-			"noisy":    map[string]any{"received": 5, "first_unix_ms": 1000, "last_unix_ms": 2000},
+			"acme-000":   map[string]any{"received": 3, "first_unix_ms": 1000, "last_unix_ms": 5000},
+			"acme-001":   map[string]any{"received": 3, "first_unix_ms": 1000, "last_unix_ms": 5000},
+			"acme-noisy": map[string]any{"received": 5, "first_unix_ms": 1000, "last_unix_ms": 2000},
 		},
 	})
 	_, h := fastNoisyServer(t)

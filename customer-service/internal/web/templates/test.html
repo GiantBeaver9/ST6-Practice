@@ -130,14 +130,27 @@
     <section class="card">
       <div class="card-head">
         <h2>Start a test burst</h2>
-        <p class="hint">The selected event type needs a <strong>subscribed</strong> and <strong>deliver</strong>-enabled endpoint configured on the Dashboard for deliveries to land. Point the URL at the mock receiver's <code class="mono">/ok</code>, <code class="mono">/err</code>, <code class="mono">/flaky</code>, or <code class="mono">/slow</code> path to shape the outcome.</p>
+        <p class="hint">The endpoint is <strong>auto-registered</strong> for <strong>{{.CustomerID}}</strong> — no Dashboard step needed. Pick a <strong>behavior</strong> to point the endpoint at the mock receiver's <code class="mono">/ok</code>, <code class="mono">/err</code>, <code class="mono">/flaky</code>, or <code class="mono">/slow</code> path (deliveries are attributed to you via <code class="mono">?c={{.CustomerID}}</code>).</p>
       </div>
       <div class="card-body">
         <form id="test-form" class="publish-bar">
           <label class="field">
+            <span class="lbl">Mock receiver base URL</span>
+            <input type="text" name="mock_base" id="mock-base" value="{{.MockBase}}" placeholder="https://your-mock.up.railway.app">
+          </label>
+          <label class="field">
             <span class="lbl">Event type</span>
             <select name="event_type" id="event_type">
               {{range .EventTypeOptions}}<option value="{{.}}">{{.}}</option>{{end}}
+            </select>
+          </label>
+          <label class="field">
+            <span class="lbl">Behavior</span>
+            <select name="behavior" id="behavior">
+              <option value="ok" selected>ok</option>
+              <option value="err">err</option>
+              <option value="flaky">flaky</option>
+              <option value="slow">slow</option>
             </select>
           </label>
           <label class="field">
@@ -201,7 +214,7 @@
           <div class="nn-grid">
             <label class="field">
               <span class="lbl">Mock receiver base URL</span>
-              <input type="text" name="mock_base" id="nn-mock-base" placeholder="https://your-mock.up.railway.app" required>
+              <input type="text" name="mock_base" id="nn-mock-base" value="{{.MockBase}}" placeholder="https://your-mock.up.railway.app" required>
             </label>
             <label class="field">
               <span class="lbl">Event type</span>
@@ -405,6 +418,8 @@
         var btn = $("start-btn");
         var body = new URLSearchParams();
         body.set("event_type", $("event_type").value);
+        body.set("behavior", $("behavior").value);
+        body.set("mock_base", $("mock-base").value);
         body.set("count", $("count").value);
 
         btn.disabled = true;

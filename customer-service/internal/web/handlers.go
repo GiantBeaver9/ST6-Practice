@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -304,22 +305,48 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 }
 
 // testData is the template data for templates/test.html: the logged-in
-// customer and the event-type options for the burst form.
+// customer, the event-type options for the burst forms, and the default
+// mock-receiver base URL pre-filled into both test forms.
 type testData struct {
 	CustomerID       string
 	EventTypeOptions []string
+	MockBase         string
 }
 
 // handleTestPage renders the delivery-test page — a form to fire a burst of
 // test events plus a live monitor that polls GET /test/status
-// (GET /test).
+// (GET /test). The mock-receiver base URL input on both forms is pre-filled
+// with the server default (s.mockBase) but stays editable.
 func (s *Server) handleTestPage(w http.ResponseWriter, r *http.Request) {
 	customerID := customerIDFromContext(r.Context())
 	s.render(w, "test.html", testData{
 		CustomerID:       customerID,
 		EventTypeOptions: model.EventTypes,
+		MockBase:         s.mockBase,
 	})
 }
+
+// testBehaviorPath maps the single-customer test's behavior selector to the
+// mock receiver's path that shapes the delivery outcome. An unknown behavior
+// falls back to /ok.
+func testBehaviorPath(behavior string) string {
+	switch behavior {
+	case "err":
+		return "/err"
+	case "flaky":
+		return "/flaky"
+	case "slow":
+		return "/slow"
+	default:
+		return "/ok"
+	}
+}
+
+// testStartPropagate is how long the detached burst waits after upserting the
+// endpoint + refreshing the cache before publishing, mirroring the noisy
+// test's propagate phase, so the event-handler's config poll picks up the new
+// endpoint before events flow (otherwise the first cycle may filter a few).
+const testStartPropagate = 6 * time.Second
 
 // testStartTimeout bounds the detached burst goroutine so a wedged
 // event-handler can never keep it running forever.
@@ -329,12 +356,17 @@ const testStartTimeout = 2 * time.Minute
 // large burst does not open hundreds of sockets simultaneously.
 const testStartConcurrency = 8
 
-// handleTestStart fires a burst of count test events for the logged-in
-// customer of the requested event type, then returns immediately
-// (POST /test/start). The publishes run in a detached background goroutine on
-// a bounded-timeout context — NOT the request context — so the burst keeps
-// running after this response returns; concurrency is bounded by a semaphore.
-// Responds 200 with JSON {"started":<count>,"event_type":"..."}.
+// handleTestStart auto-registers the endpoint for the logged-in customer, then
+// fires a burst of count test events of the requested event type
+// (POST /test/start). BEFORE publishing, it upserts an active endpoint keyed to
+// the logged-in customer id — no manual dashboard step — pointing at the mock
+// receiver's behavior path (ok/err/flaky/slow) with the customer id carried as
+// the ?c= param, and refreshes the config cache. The publishes then run in a
+// detached background goroutine on a bounded-timeout context — NOT the request
+// context — so the burst keeps running after this response returns; concurrency
+// is bounded by a semaphore. The burst waits out a short propagate delay first
+// so the event-handler's config poll sees the new endpoint before events flow.
+// Responds 200 with JSON {"started":<count>,"event_type":"...","url":"..."}.
 func (s *Server) handleTestStart(w http.ResponseWriter, r *http.Request) {
 	customerID := customerIDFromContext(r.Context())
 
@@ -348,6 +380,22 @@ func (s *Server) handleTestStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid event_type", http.StatusBadRequest)
 		return
 	}
+
+	// Resolve the mock base: form value if provided, else the server default.
+	mockBase := strings.TrimRight(strings.TrimSpace(r.FormValue("mock_base")), "/")
+	if mockBase == "" {
+		mockBase = s.mockBase
+	}
+	if mockBase == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mock_base is required"})
+		return
+	}
+
+	// Map behavior → mock path (default /ok). The logged-in customer id — the
+	// name used to log in — becomes the ?c= param, so the mock attributes
+	// receipts to this customer.
+	behavior := strings.TrimSpace(r.FormValue("behavior"))
+	endpointURL := mockBase + testBehaviorPath(behavior) + "?c=" + url.QueryEscape(customerID)
 
 	// count clamps to 1..500 with a default of 25 when absent or unparseable.
 	count := 25
@@ -363,10 +411,35 @@ func (s *Server) handleTestStart(w http.ResponseWriter, r *http.Request) {
 		count = 500
 	}
 
+	// Auto-register the endpoint under the login name before publishing, so the
+	// operator never has to configure it on the dashboard first.
+	ep := model.Endpoint{
+		EventType:  eventType,
+		Subscribed: true,
+		URL:        endpointURL,
+		Deliver:    true,
+	}
+	if err := s.store.UpsertEndpoint(r.Context(), customerID, ep); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := s.cache.Refresh(r.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
 	// Detach from the request context so the burst survives the HTTP response.
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), testStartTimeout)
 		defer cancel()
+
+		// Wait out the event-handler's config poll so the just-registered
+		// endpoint is live before events flow (prevents a few early filters).
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(testStartPropagate):
+		}
 
 		sem := make(chan struct{}, testStartConcurrency)
 		var wg sync.WaitGroup
@@ -386,6 +459,7 @@ func (s *Server) handleTestStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"started":    count,
 		"event_type": eventType,
+		"url":        endpointURL,
 	})
 }
 
