@@ -66,6 +66,56 @@
       align-items: center;
       gap: 6px;
     }
+
+    /* --- noisy-neighbor fairness test --- */
+    .nn-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px;
+      align-items: flex-end;
+    }
+    .nn-grid .field { margin: 0; }
+    .nn-actions { margin-top: 16px; }
+    .nn-note {
+      margin-top: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .nn-phase-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid var(--border-strong);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      display: none;
+      animation: nn-spin 0.8s linear infinite;
+    }
+    .spinner.on { display: inline-block; }
+    @keyframes nn-spin { to { transform: rotate(360deg); } }
+    .verdict-badge {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: var(--radius-sm);
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      border: 1px solid var(--neutral-border);
+      background: var(--neutral-bg);
+      color: var(--neutral-fg);
+      margin-bottom: 16px;
+    }
+    .verdict-badge.on { display: inline-flex; }
+    .verdict-badge.pass { background: var(--green-bg); color: var(--green-fg); border-color: var(--green-border); }
+    .verdict-badge.observe { background: var(--amber-bg); color: var(--amber-fg); border-color: var(--amber-border); }
   </style>
 </head>
 <body>
@@ -135,6 +185,96 @@
             </thead>
             <tbody id="recent-body">
               <tr><td colspan="5"><div class="empty">No events yet.</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Noisy-Neighbor Fairness Test</h2>
+        <p class="hint">Replicates the CLI <code class="mono">seed</code> + <code class="mono">loadgen</code> flow from the browser: it auto-creates a population of customers pointed at the mock receiver, floods the event-handler with a noisy neighbor plus a normal group, and reports a live fairness verdict. Endpoints are set for you — no manual registration needed.</p>
+      </div>
+      <div class="card-body">
+        <form id="nn-form">
+          <div class="nn-grid">
+            <label class="field">
+              <span class="lbl">Mock receiver base URL</span>
+              <input type="text" name="mock_base" id="nn-mock-base" placeholder="https://your-mock.up.railway.app" required>
+            </label>
+            <label class="field">
+              <span class="lbl">Event type</span>
+              <select name="event_type" id="nn-event-type">
+                {{range .EventTypeOptions}}<option value="{{.}}"{{if eq . "order.created"}} selected{{end}}>{{.}}</option>{{end}}
+              </select>
+            </label>
+            <label class="field">
+              <span class="lbl">Normal customers</span>
+              <input type="text" inputmode="numeric" name="normals" id="nn-normals" value="30">
+            </label>
+            <label class="field">
+              <span class="lbl">Events per normal customer</span>
+              <input type="text" inputmode="numeric" name="normal_count" id="nn-normal-count" value="50">
+            </label>
+            <label class="field">
+              <span class="lbl">Noisy customer events</span>
+              <input type="text" inputmode="numeric" name="noisy_count" id="nn-noisy-count" value="5000">
+            </label>
+          </div>
+          <div class="nn-actions">
+            <button type="submit" class="btn btn-primary" id="nn-start-btn">Run fairness test</button>
+          </div>
+          <p class="nn-note">This auto-creates cust-000…cust-(N-1) + a noisy customer, points each at the mock's <code class="mono">/ok</code>, then floods. Existing customers with those ids will be overwritten. Caps: normals ≤ 100, events/normal ≤ 2000, noisy events ≤ 50000.</p>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Fairness monitor</h2>
+        <p class="hint monitor-state">
+          <span id="nn-state-badge" class="badge">idle</span>
+          <span id="nn-state-note" class="muted"></span>
+        </p>
+      </div>
+      <div class="card-body">
+        <div class="nn-phase-row">
+          <span class="spinner" id="nn-spinner"></span>
+          <span>Phase: <strong id="nn-phase">idle</strong></span>
+        </div>
+
+        <div id="nn-verdict" class="verdict-badge"><span id="nn-verdict-text">—</span></div>
+
+        <div class="progress"><div class="bar" id="nn-progress-bar"></div></div>
+        <div class="progress-meta">
+          <span id="nn-progress-label">0 of 0 published</span>
+          <span id="nn-progress-pct">0%</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                <th>Group</th>
+                <th>Delivered</th>
+                <th>Published</th>
+                <th>Drain (ms)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="badge badge-green plain">normal</span></td>
+                <td class="mono" id="nn-normal-delivered">0</td>
+                <td class="mono" id="nn-normal-published">0</td>
+                <td class="mono" id="nn-normal-drain">0</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-red plain">noisy</span></td>
+                <td class="mono" id="nn-noisy-delivered">0</td>
+                <td class="mono" id="nn-noisy-published">0</td>
+                <td class="mono" id="nn-noisy-drain">0</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -303,6 +443,176 @@
             startPolling();
           } else if (v.total > 0) {
             setState("done", "No pending events.");
+          }
+        })
+        .catch(function () { /* stay idle */ });
+    })();
+  </script>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var POLL_MS = 1500;
+      var SAFETY_CAP_MS = 180000; // ~3 min safety stop
+      var pollTimer = null;
+      var polling = false;
+      var pollStart = 0;
+
+      function $(id) { return document.getElementById(id); }
+      function setText(id, v) { $(id).textContent = String(v); }
+
+      function setSpinner(on) {
+        $("nn-spinner").className = on ? "spinner on" : "spinner";
+      }
+
+      function setStateBadge(kind, note) {
+        var b = $("nn-state-badge");
+        b.textContent = kind;
+        if (kind === "running") b.className = "badge badge-amber";
+        else if (kind === "done") b.className = "badge badge-green";
+        else if (kind === "error") b.className = "badge badge-red";
+        else b.className = "badge";
+        $("nn-state-note").textContent = note || "";
+      }
+
+      function setVerdict(verdict) {
+        var el = $("nn-verdict");
+        var txt = $("nn-verdict-text");
+        if (verdict === "PASS") {
+          el.className = "verdict-badge on pass";
+          txt.textContent = "PASS";
+        } else if (verdict === "OBSERVE") {
+          el.className = "verdict-badge on observe";
+          txt.textContent = "OBSERVE";
+        } else {
+          el.className = "verdict-badge";
+          txt.textContent = "—";
+        }
+      }
+
+      function applyStatus(s) {
+        var phase = s.phase || "idle";
+        setText("nn-phase", phase);
+
+        var totalPub = (s.normal_published || 0) + (s.noisy_published || 0);
+        var soFar = s.published_so_far || 0;
+        var pct = totalPub > 0 ? Math.min(100, Math.round((soFar / totalPub) * 100)) : 0;
+        $("nn-progress-bar").style.width = pct + "%";
+        setText("nn-progress-label", soFar + " of " + totalPub + " published");
+        setText("nn-progress-pct", pct + "%");
+
+        setText("nn-normal-delivered", s.normal_delivered || 0);
+        setText("nn-normal-published", s.normal_published || 0);
+        setText("nn-normal-drain", s.normal_drain_ms || 0);
+        setText("nn-noisy-delivered", s.noisy_delivered || 0);
+        setText("nn-noisy-published", s.noisy_published || 0);
+        setText("nn-noisy-drain", s.noisy_drain_ms || 0);
+
+        var draining = phase === "draining" || phase === "done";
+        if (draining && (s.verdict === "PASS" || s.verdict === "OBSERVE")) {
+          setVerdict(s.verdict);
+        } else if (phase === "idle") {
+          setVerdict(null);
+        }
+
+        var active = phase !== "idle" && phase !== "done" && phase !== "error";
+        setSpinner(active);
+
+        return { phase: phase };
+      }
+
+      function stopPolling() {
+        polling = false;
+        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      }
+
+      function tick() {
+        fetch("/test/noisy/status", { headers: { "Accept": "application/json" } })
+          .then(function (res) {
+            if (!res.ok) throw new Error("status " + res.status);
+            return res.json();
+          })
+          .then(function (s) {
+            var v = applyStatus(s);
+            if (!polling) return;
+
+            var capped = pollStart > 0 && (Date.now() - pollStart) > SAFETY_CAP_MS;
+
+            if (s.phase === "error") { stopPolling(); setStateBadge("error", s.message || "Run failed."); return; }
+            if (s.phase === "done") { stopPolling(); setStateBadge("done", s.message || "Run complete."); return; }
+            if (capped) { stopPolling(); setStateBadge("done", "Stopped after safety cap (~3 min)."); return; }
+
+            setStateBadge("running", s.message || v.phase);
+            pollTimer = setTimeout(tick, POLL_MS);
+          })
+          .catch(function (err) {
+            if (polling) {
+              setStateBadge("error", "Status error: " + err.message + " — retrying.");
+              pollTimer = setTimeout(tick, POLL_MS);
+            }
+          });
+      }
+
+      function startPolling() {
+        stopPolling();
+        polling = true;
+        pollStart = Date.now();
+        tick();
+      }
+
+      $("nn-form").addEventListener("submit", function (e) {
+        e.preventDefault();
+        var btn = $("nn-start-btn");
+        var body = new URLSearchParams();
+        body.set("mock_base", $("nn-mock-base").value);
+        body.set("event_type", $("nn-event-type").value);
+        body.set("normals", $("nn-normals").value);
+        body.set("normal_count", $("nn-normal-count").value);
+        body.set("noisy_count", $("nn-noisy-count").value);
+
+        btn.disabled = true;
+        setVerdict(null);
+        setStateBadge("running", "Starting…");
+        setSpinner(true);
+
+        fetch("/test/noisy/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: body.toString()
+        })
+          .then(function (res) {
+            return res.json().then(function (j) { return { ok: res.ok, status: res.status, body: j }; });
+          })
+          .then(function (r) {
+            if (!r.ok) {
+              throw new Error((r.body && r.body.error) ? r.body.error : ("start " + r.status));
+            }
+            setStateBadge("running", "Run started — seeding customers…");
+            startPolling();
+          })
+          .catch(function (err) {
+            setSpinner(false);
+            setStateBadge("error", "Could not start: " + err.message);
+          })
+          .finally(function () {
+            btn.disabled = false;
+          });
+      });
+
+      // Poll once on load so an already-running/finished run is visible.
+      fetch("/test/noisy/status", { headers: { "Accept": "application/json" } })
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (s) {
+          if (!s) return;
+          applyStatus(s);
+          if (s.phase && s.phase !== "idle" && s.phase !== "done" && s.phase !== "error") {
+            setStateBadge("running", s.message || "Run in progress — monitoring…");
+            startPolling();
+          } else if (s.phase === "done") {
+            setStateBadge("done", s.message || "Run complete.");
+          } else if (s.phase === "error") {
+            setStateBadge("error", s.message || "Run failed.");
           }
         })
         .catch(function () { /* stay idle */ });

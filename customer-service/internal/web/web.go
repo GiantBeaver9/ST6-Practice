@@ -11,6 +11,8 @@ import (
 	"embed"
 	"html/template"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/giantbeaver9/st6-practice/customer-service/internal/auth"
 	"github.com/giantbeaver9/st6-practice/customer-service/internal/cache"
@@ -33,6 +35,23 @@ type Server struct {
 	eh                *EHClient
 	allowSelfRegister bool
 	tmpl              *template.Template
+
+	// Noisy-neighbor fairness test state. noisyMu guards noisyRun (the single
+	// in-flight run; a new start replaces it) and the run's phase/message/result
+	// fields. The published counter on the run is atomic and updated without the
+	// lock by the flood goroutines.
+	noisyMu  sync.Mutex
+	noisyRun *noisyRun
+
+	// noisyHTTP is the client used to POST /reset and GET /stats on the mock
+	// receiver during a fairness run. noisyPropagate is how long to wait after
+	// seeding so the event-handler's config poll picks up the new customers
+	// before flooding. noisyDrainTimeout/noisyDrainPoll bound the post-flood
+	// drain wait. Tests shrink these to run fast.
+	noisyHTTP         *http.Client
+	noisyPropagate    time.Duration
+	noisyDrainTimeout time.Duration
+	noisyDrainPoll    time.Duration
 }
 
 // NewServer constructs a Server, parsing the embedded templates once. A
@@ -47,6 +66,10 @@ func NewServer(st store.Store, c *cache.Cache, sessions *auth.Sessions, eh *EHCl
 		eh:                eh,
 		allowSelfRegister: allowSelfRegister,
 		tmpl:              tmpl,
+		noisyHTTP:         &http.Client{Timeout: 10 * time.Second},
+		noisyPropagate:    7 * time.Second,
+		noisyDrainTimeout: 45 * time.Second,
+		noisyDrainPoll:    1 * time.Second,
 	}
 }
 
@@ -71,6 +94,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /test", s.requireAuth(s.handleTestPage))
 	mux.HandleFunc("POST /test/start", s.requireAuth(s.handleTestStart))
 	mux.HandleFunc("GET /test/status", s.requireAuth(s.handleTestStatus))
+	mux.HandleFunc("POST /test/noisy/start", s.requireAuth(s.handleNoisyStart))
+	mux.HandleFunc("GET /test/noisy/status", s.requireAuth(s.handleNoisyStatus))
 
 	return mux
 }
